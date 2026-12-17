@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --noc-bg: #080B10;
+  --noc-dark: #111820;
+  --noc-card: #19232D;
+  --noc-green: #00FF88;
+  --noc-blue: #00BFFF;
+  --noc-red: #FF3344;
+  --noc-white: #F1F5F9;
+  --noc-muted: #8493A3;
+}
+
+@layer base {
+  body {
+    background-color: var(--noc-bg);
+    color: var(--noc-white);
+    margin: 0;
+    min-height: 100vh;
+  }
+}
+
+.noc-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(132, 147, 163, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(132, 147, 163, 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
