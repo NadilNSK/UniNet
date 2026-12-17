@@ -1,24 +1,40 @@
-"""FastAPI application entrypoint for UniNet Phase 00."""
+"""FastAPI application entrypoint for UniNet."""
 
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.api.network_routes import router as network_router
 from app.api.routes import router as api_router
 from app.core.config import Settings, get_settings
 from app.db.sqlite import init_database
+from app.services.network_manager import (
+    NetworkServiceError,
+    WindowsNetworkManagerService,
+    redact_credentials,
+)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    network_service: WindowsNetworkManagerService | None = None,
+) -> FastAPI:
     """Application factory creating and configuring the FastAPI instance."""
     resolved_settings = settings or get_settings()
+    resolved_network_service = network_service or WindowsNetworkManagerService(
+        db_path=resolved_settings.resolved_db_path
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         application.state.settings = resolved_settings
         application.state.start_time = time.monotonic()
+        application.state.network_service = resolved_network_service
         init_database(
             db_path=resolved_settings.resolved_db_path,
             schema_path=Path(resolved_settings.schema_path),
@@ -29,22 +45,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=resolved_settings.app_name,
         version=resolved_settings.version,
         description=(
-            "Phase 00 Project Initialization API for UniNet – Universal Network "
-            "Intelligence & Security Monitoring Platform."
+            "API for UniNet – Universal Network Intelligence & Security Monitoring Platform."
         ),
         lifespan=lifespan,
     )
 
     application.state.settings = resolved_settings
     application.state.start_time = time.monotonic()
+    application.state.network_service = resolved_network_service
 
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origin_list,
         allow_credentials=False,
-        allow_methods=["GET", "OPTIONS"],
+        allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
     )
+
+    @application.exception_handler(NetworkServiceError)
+    async def handle_network_service_error(
+        _request: Request, exc: NetworkServiceError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": redact_credentials(exc.message)},
+        )
+
+    @application.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        sanitized_errors = []
+        for err in exc.errors():
+            entry = dict(err)
+            loc = tuple(str(part).lower() for part in entry.get("loc", ()))
+            if any(part in {"password", "passphrase", "secret"} for part in loc):
+                entry["input"] = "[REDACTED]"
+            if "ctx" in entry and isinstance(entry["ctx"], dict):
+                entry["ctx"] = {
+                    k: redact_credentials(str(v)) for k, v in entry["ctx"].items()
+                }
+            if "msg" in entry:
+                entry["msg"] = redact_credentials(str(entry["msg"]))
+            sanitized_errors.append(entry)
+        return JSONResponse(
+            status_code=422,
+            content={"detail": jsonable_encoder(sanitized_errors)},
+        )
 
     @application.get("/", tags=["Root"])
     def root() -> dict[str, str]:
@@ -58,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     application.include_router(api_router)
+    application.include_router(network_router)
     return application
 
 

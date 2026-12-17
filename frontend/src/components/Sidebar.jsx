@@ -1,14 +1,15 @@
 import React from 'react';
 
 const NAV_ITEMS = [
-  { id: 'overview', label: 'Command Baseline', code: 'SYS-00', active: true },
-  { id: 'topology', label: 'Network Topology', code: 'NET-01', active: false },
-  { id: 'discovery', label: 'Device Discovery', code: 'DSC-02', active: false },
-  { id: 'security', label: 'Security Monitor', code: 'SOC-03', active: false },
-  { id: 'incidents', label: 'Alert Correlation', code: 'INC-04', active: false },
+  { id: 'overview', label: 'Command Baseline', code: 'SYS-00', unlocked: true },
+  { id: 'network-manager', label: 'Network Manager', code: 'NET-01', unlocked: true },
+  { id: 'topology', label: 'Network Topology', code: 'TOP-02', unlocked: false },
+  { id: 'discovery', label: 'Device Discovery', code: 'DSC-03', unlocked: false },
+  { id: 'security', label: 'Security Monitor', code: 'SOC-04', unlocked: false },
+  { id: 'incidents', label: 'Alert Correlation', code: 'INC-05', unlocked: false },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ activeView = 'overview', onSelectView }) {
   return (
     <aside className="w-full lg:w-64 shrink-0 bg-noc-dark border-b lg:border-b-0 lg:border-r border-noc-card flex flex-col justify-between">
       <div className="p-4">
@@ -20,34 +21,58 @@ export default function Sidebar() {
         </div>
 
         <nav aria-label="Primary Console Navigation" className="space-y-1.5">
-          {NAV_ITEMS.map((item) => (
-            <div
-              key={item.id}
-              className={`flex items-center justify-between px-3 py-2.5 rounded text-sm transition-colors ${
-                item.active
-                  ? 'bg-noc-card border border-noc-blue/40 text-noc-white shadow-glow-blue'
-                  : 'text-noc-muted/70 border border-transparent opacity-75'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    item.active ? 'bg-noc-green' : 'bg-noc-muted/40'
+          {NAV_ITEMS.map((item) => {
+            const isSelected = item.unlocked && activeView === item.id;
+
+            if (item.unlocked) {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectView && onSelectView(item.id)}
+                  aria-current={isSelected ? 'page' : undefined}
+                  className={`w-full text-left flex items-center justify-between px-3 py-2.5 rounded text-sm transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-noc-card border border-noc-blue/40 text-noc-white shadow-glow-blue'
+                      : 'text-noc-muted hover:text-noc-white hover:bg-noc-card/50 border border-transparent'
                   }`}
-                />
-                <span className="font-medium">{item.label}</span>
-              </div>
-              <span
-                className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                  item.active
-                    ? 'bg-noc-blue/15 text-noc-blue'
-                    : 'bg-noc-bg text-noc-muted'
-                }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isSelected ? 'bg-noc-green shadow-glow-green' : 'bg-noc-blue/70'
+                      }`}
+                    />
+                    <span className="font-medium">{item.label}</span>
+                  </div>
+                  <span
+                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                      isSelected
+                        ? 'bg-noc-blue/15 text-noc-blue'
+                        : 'bg-noc-bg text-noc-muted'
+                    }`}
+                  >
+                    {item.code}
+                  </span>
+                </button>
+              );
+            }
+
+            return (
+              <div
+                key={item.id}
+                className="flex items-center justify-between px-3 py-2.5 rounded text-sm text-noc-muted/70 border border-transparent opacity-75"
               >
-                {item.active ? item.code : 'LOCKED'}
-              </span>
-            </div>
-          ))}
+                <div className="flex items-center gap-2.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-noc-muted/40" />
+                  <span className="font-medium">{item.label}</span>
+                </div>
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-noc-bg text-noc-muted">
+                  LOCKED
+                </span>
+              </div>
+            );
+          })}
         </nav>
       </div>
 

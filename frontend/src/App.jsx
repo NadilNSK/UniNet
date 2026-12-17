@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import TopBar from './components/TopBar';
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
+import NetworkManager from './components/NetworkManager';
 import {
   FALLBACK_MODULES,
   fetchHealthStatus,
@@ -12,6 +13,7 @@ const POLL_INTERVAL_MS = Number(import.meta.env.VITE_POLL_INTERVAL_MS) || 15000;
 const MAX_HISTORY_POINTS = 12;
 
 export default function App() {
+  const [activeView, setActiveView] = useState('overview');
   const [connectionState, setConnectionState] = useState('checking');
   const [healthData, setHealthData] = useState(null);
   const [modules, setModules] = useState(FALLBACK_MODULES);
@@ -76,14 +78,18 @@ export default function App() {
         isRefreshing={isRefreshing}
       />
       <div className="flex-1 flex flex-col lg:flex-row">
-        <Sidebar />
-        <Dashboard
-          connectionState={connectionState}
-          healthData={healthData}
-          modules={modules}
-          history={history}
-          lastError={lastError}
-        />
+        <Sidebar activeView={activeView} onSelectView={setActiveView} />
+        {activeView === 'network-manager' ? (
+          <NetworkManager />
+        ) : (
+          <Dashboard
+            connectionState={connectionState}
+            healthData={healthData}
+            modules={modules}
+            history={history}
+            lastError={lastError}
+          />
+        )}
       </div>
     </div>
   );

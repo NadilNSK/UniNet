@@ -1,5 +1,5 @@
 /**
- * UniNet Phase 00 API Client
+ * UniNet API Client (Phase 00 Health + Phase 01 Network Connection Manager)
  * Communicates with the FastAPI backend via Vite proxy (/api) or VITE_API_BASE_URL.
  * Designed to fail gracefully so the frontend can run independently when backend is offline.
  */
@@ -34,6 +34,23 @@ export const FALLBACK_MODULES = [
   },
 ];
 
+async function extractApiErrorMessage(response, fallbackLabel) {
+  try {
+    const payload = await response.json();
+    if (typeof payload?.detail === 'string') {
+      return payload.detail;
+    }
+    if (Array.isArray(payload?.detail) && payload.detail.length > 0) {
+      return payload.detail
+        .map((item) => item?.msg || 'Invalid request input')
+        .join('; ');
+    }
+  } catch {
+    // Ignore JSON parse errors on non-JSON error responses
+  }
+  return `${fallbackLabel} (HTTP ${response.status})`;
+}
+
 export async function fetchHealthStatus(signal) {
   const start = performance.now();
   const response = await fetch(`${API_BASE_URL}/api/v1/health`, {
@@ -64,6 +81,117 @@ export async function fetchSystemOverview(signal) {
 
   if (!response.ok) {
     throw new Error(`System overview returned HTTP ${response.status}`);
+  }
+
+  return response.json();
+}
+
+export async function fetchCurrentNetwork(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/current`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to fetch current network status')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchWifiNetworks(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/wifi/networks`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to scan available Wi-Fi networks')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchNetworkInterfaces(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/interfaces`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to fetch network interfaces')
+    );
+  }
+
+  return response.json();
+}
+
+export async function connectWifiNetwork({
+  ssid,
+  password = null,
+  security = null,
+  useSavedProfile = false,
+  interfaceName = null,
+}) {
+  const body = {
+    ssid,
+    use_saved_profile: Boolean(useSavedProfile),
+  };
+  if (password) {
+    body.password = password;
+  }
+  if (security) {
+    body.security = security;
+  }
+  if (interfaceName) {
+    body.interface_name = interfaceName;
+  }
+
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/wifi/connect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, `Failed to connect to '${ssid}'`)
+    );
+  }
+
+  return response.json();
+}
+
+export async function disconnectWifiNetwork({ interfaceName = null } = {}) {
+  const body = {};
+  if (interfaceName) {
+    body.interface_name = interfaceName;
+  }
+
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/wifi/disconnect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to disconnect Wi-Fi interface')
+    );
   }
 
   return response.json();

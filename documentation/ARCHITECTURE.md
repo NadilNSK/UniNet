@@ -1,18 +1,11 @@
-# UniNet Architecture Overview (Phase 00)
+# UniNet Architecture Overview (Phase 00 & Phase 01)
 
 ## Scope Boundary
 
-**Phase 00 – Project Initialization ONLY.**
+- **Phase 00 – Project Initialization:** Established the modular full-stack architecture (`frontend`, `backend`, `database`, `tests`, `documentation`), NOC/SOC design tokens, health-check telemetry, and test suites.
+- **Phase 01 – Network Connection Manager (Windows-first):** Adds dedicated OS networking business logic (`backend/app/services/network_manager.py`), modular `/api/v1/network/*` endpoints (`backend/app/api/network_routes.py`), non-sensitive SQLite `network_switch_events` persistence, and the React `NetworkManager` console view.
 
-This phase establishes the clean, modular foundation for **UniNet – Universal Network Intelligence & Security Monitoring Platform**:
-
-- Project structure separating `frontend`, `backend`, `database`, `tests`, and `documentation`.
-- FastAPI + Pydantic backend service with CORS and health/readiness telemetry.
-- SQLite baseline schema bootstrap (`system_metadata` table only).
-- React + Vite + Tailwind CSS + Recharts NOC/SOC command shell capable of running both connected to FastAPI and independently in standalone mode.
-- Automated test suites using **Pytest** (backend) and **Vitest** (frontend).
-
-Functional domains (network scanning, device discovery, security event monitoring, and alert correlation) are intentionally excluded until subsequent phases.
+Future phases (Phase 02+ topology scanning, device discovery, security threat monitoring, and alert correlation) remain intentionally uninitialized.
 
 ## Directory Responsibilities
 

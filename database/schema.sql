@@ -1,8 +1,7 @@
 -- =============================================================================
--- UniNet Phase 00 – Baseline SQLite Initialization Schema
--- Only system metadata is initialized in Phase 00.
--- Functional modules (scanning, discovery, security events) are reserved for
--- subsequent phases.
+-- UniNet Baseline SQLite Schema (Phase 00 + Phase 01 Network Connection Manager)
+-- SECURITY: Only non-sensitive metadata and network switch events are stored.
+-- Wi-Fi passwords or credentials must NEVER be stored in this database.
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS system_metadata (
@@ -16,3 +15,18 @@ VALUES
     ('platform_name', 'UniNet'),
     ('phase', 'Phase 00 - Project Initialization'),
     ('schema_version', '0.1.0');
+
+CREATE TABLE IF NOT EXISTS network_switch_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    previous_connection_type TEXT NOT NULL,
+    previous_interface TEXT,
+    previous_ssid TEXT,
+    previous_ipv4 TEXT,
+    current_connection_type TEXT NOT NULL,
+    current_interface TEXT,
+    current_ssid TEXT,
+    current_ipv4 TEXT,
+    summary TEXT NOT NULL,
+    detected_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+

@@ -6,6 +6,7 @@ UniNet uses **Pytest** for backend verification and **Vitest** (+ React Testing 
 
 - `test_health.py` — Validates `/`, `/health`, `/api/health`, `/api/v1/health`, and `/api/v1/system/overview` response contracts using an isolated temporary SQLite database.
 - `test_database.py` — Validates SQLite bootstrap creation, baseline metadata seeding, and missing-database handling.
+- `test_network_manager.py` — Validates Phase 01 Windows Network Connection Manager using mocked OS commands (`ipconfig`, `netsh`): current Wi-Fi/Ethernet detection, network switching SQLite persistence, available Wi-Fi scan parsing, empty scan results, open/saved-profile/password connections, disconnection, missing adapter handling, invalid inputs, unsupported OS platforms, Windows permission restrictions, and strict credential redaction.
 
 Run from repository root:
 
@@ -15,7 +16,8 @@ Run from repository root:
 
 ## Frontend Tests (`frontend/src/__tests__/`)
 
-- `App.test.jsx` — Validates NOC/SOC dashboard rendering, healthy FastAPI communication, Recharts heartbeat container mounting, and standalone offline resilience when the backend is stopped.
+- `App.test.jsx` — Validates NOC/SOC Command Baseline dashboard rendering, healthy FastAPI communication, Recharts heartbeat container mounting, and standalone offline resilience.
+- `NetworkManager.test.jsx` — Validates Phase 01 Network Connection Manager navigation, current connection & Ethernet rendering, Wi-Fi refresh, password connection, disconnection, error display, and network switch detection notifications.
 
 Run from `frontend/`:
 

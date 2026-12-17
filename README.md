@@ -1,8 +1,10 @@
 # UniNet – Universal Network Intelligence & Security Monitoring Platform
 
-> **Lifecycle Stage:** Phase 00 – Project Initialization Baseline
+> **Lifecycle Stage:** Phase 01 – Network Connection Manager (Windows-first)
 
-UniNet is a modular full-stack platform designed with a NOC/SOC dark interface for network intelligence and security monitoring. **Phase 00** initializes the core architecture, design system, database bootstrap, health-check API, frontend-to-backend communication, and automated test suites without implementing functional scanning or security modules yet.
+UniNet is a modular full-stack platform designed with a NOC/SOC dark interface for network intelligence and security monitoring.
+- **Phase 00:** Core architecture, NOC/SOC design system, SQLite bootstrap, health-check API, and test harness.
+- **Phase 01:** Windows-first **Network Connection Manager** for inspecting active IPv4/DNS/gateway routing, detecting Ethernet links and network switching events, scanning visible Wi-Fi networks, and connecting/disconnecting via open, saved Windows profile, or user-supplied WPA2/WPA3 passphrases.
 
 ---
 
@@ -91,6 +93,12 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 - **API Root:** `http://127.0.0.1:8000/`
 - **Health Check:** `http://127.0.0.1:8000/api/v1/health` (also `/health` and `/api/health`)
+- **Network Manager Endpoints (Phase 01):**
+  - `GET /api/v1/network/current` — Active primary connection & network switch detection
+  - `GET /api/v1/network/wifi/networks` — Visible Wi-Fi SSIDs, signal, security, band, saved profile flags
+  - `POST /api/v1/network/wifi/connect` — Connect to open, saved-profile, or password-protected Wi-Fi
+  - `POST /api/v1/network/wifi/disconnect` — Disconnect active Wi-Fi interface
+  - `GET /api/v1/network/interfaces` — Ethernet & Wi-Fi adapter inventory
 - **OpenAPI Docs:** `http://127.0.0.1:8000/docs`
 
 ### 2. Frontend Setup (React + Vite)
