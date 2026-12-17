@@ -1169,6 +1169,12 @@ class WindowsNetworkDiscoveryService:
             network_profile_id=scope.network_profile_id,
             subnet_cidr=scope.subnet_cidr,
             gateway_ip=scope.default_gateway,
+            scope=scope,
+            counts=self._summarize_counts(records),
+            classification_counts=self._summarize_classifications(records),
+            router_metadata_by_device={
+                row.get("device_id"): row.get("router_metadata") or {} for row in rows
+            },
         )
 
     def get_network_visibility_diagnostics(self) -> NetworkVisibilityDiagnosticsResponse:

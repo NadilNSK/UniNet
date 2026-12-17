@@ -275,6 +275,14 @@ export async function fetchNetworkVisibilityDiagnostics(signal) {
   return response.json();
 }
 
+export async function fetchNetworkRelationships(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/relationships`, {
+    method: 'GET', headers: { Accept: 'application/json' }, signal,
+  });
+  if (!response.ok) throw new Error(await extractApiErrorMessage(response, 'Failed to load network topology'));
+  return response.json();
+}
+
 export async function fetchRouterIntegrationStatus(signal) {
   const response = await fetch(`${API_BASE_URL}/api/v1/discovery/router/status`, {
     method: 'GET', headers: { Accept: 'application/json' }, signal,

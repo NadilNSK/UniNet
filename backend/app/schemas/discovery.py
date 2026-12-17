@@ -39,10 +39,13 @@ RouterAdapterTypeLiteral = Literal[
 RelationshipTypeLiteral = Literal[
     "IS_LOCAL_HOST",
     "IS_DEFAULT_GATEWAY",
+    "DEFAULT_GATEWAY_FOR_SUBNET",
     "SAME_OBSERVED_SUBNET",
     "SAME_GATEWAY",
     "SAME_NETWORK_INTERFACE",
     "SAME_NETWORK_PROFILE",
+    "PROFILE_HAS_OBSERVED_SUBNET",
+    "INTERFACE_ON_SUBNET",
     "ROUTER_REPORTED_CLIENT",
     "HISTORICAL_NETWORK_ASSOCIATION",
 ]
@@ -549,11 +552,37 @@ class NetworkVisibilityDiagnosticsResponse(BaseModel):
 
 class NetworkRelationshipNode(BaseModel):
     node_id: str
-    node_type: Literal["device", "gateway", "local_host", "network_profile", "subnet"]
+    node_type: Literal[
+        "device", "gateway", "local_host", "network_profile", "subnet",
+        "network_interface", "access_point",
+    ]
     label: str
     ip_address: str | None = None
+    ipv6_address: str | None = None
+    mac_address: str | None = None
     status: DeviceStatusLiteral | None = None
     detection_classification: DetectionClassificationLiteral | None = None
+    display_name: str | None = None
+    manufacturer: str | None = None
+    manufacturer_origin: EvidenceOriginLiteral = "unavailable"
+    device_type: str | None = None
+    device_type_origin: EvidenceOriginLiteral = "unavailable"
+    operating_system: str | None = None
+    os_origin: EvidenceOriginLiteral = "unavailable"
+    network_profile_id: str | None = None
+    interface_name: str | None = None
+    gateway_relationship: str | None = None
+    discovery_sources: list[str] = Field(default_factory=list)
+    source_classifications: list[DetectionClassificationLiteral] = Field(default_factory=list)
+    confidence: ConfidenceLevelLiteral = "none"
+    first_seen_at: str | None = None
+    last_seen_at: str | None = None
+    is_gateway: bool = False
+    is_local_host: bool = False
+    is_historical: bool = False
+    is_newly_discovered: bool = False
+    historical_ips: list[str] = Field(default_factory=list)
+    relationships: list[DeviceRelationshipItem] = Field(default_factory=list)
 
 
 class NetworkRelationshipEdge(BaseModel):
@@ -569,6 +598,9 @@ class NetworkRelationshipGraphResponse(BaseModel):
     network_profile_id: str | None = None
     subnet_cidr: str | None = None
     gateway_ip: str | None = None
+    scope: DiscoveryScopeInfo | None = None
+    counts: DeviceStatusCounts = Field(default_factory=DeviceStatusCounts)
+    classification_counts: DeviceClassificationCounts = Field(default_factory=DeviceClassificationCounts)
     nodes: list[NetworkRelationshipNode] = Field(default_factory=list)
     edges: list[NetworkRelationshipEdge] = Field(default_factory=list)
     scope_disclaimers: list[str] = Field(

@@ -98,7 +98,7 @@ function NameSourceBadge({ source }) {
   );
 }
 
-export default function DeviceDiscovery() {
+export default function DeviceDiscovery({ initialDeviceId = null, onInitialDeviceIdHandled }) {
   const [statusData, setStatusData] = useState(null);
   const [devices, setDevices] = useState([]);
   const [counts, setCounts] = useState({
@@ -308,7 +308,7 @@ export default function DeviceDiscovery() {
     }
   };
 
-  const handleInspectDevice = async (deviceId) => {
+  const handleInspectDevice = useCallback(async (deviceId) => {
     try {
       const intel = await fetchDeviceIntelligence(deviceId);
       setSelectedDevice(intel.device || null);
@@ -319,7 +319,12 @@ export default function DeviceDiscovery() {
         message: error?.message || 'Unable to load device intelligence details.',
       });
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!initialDeviceId) return;
+    handleInspectDevice(initialDeviceId).finally(() => onInitialDeviceIdHandled?.());
+  }, [handleInspectDevice, initialDeviceId, onInitialDeviceIdHandled]);
 
   const handleResolveName = async (deviceId) => {
     setResolvingDeviceId(deviceId);
@@ -465,9 +470,18 @@ export default function DeviceDiscovery() {
   const scope = statusData?.scope || {};
   const gateway = statusData?.gateway || {};
   const lastScan = statusData?.last_scan || null;
+  const classificationCounts = statusData?.classification_counts || {};
+  const summaryCards = [
+    { label: 'Total devices', value: counts.total, active: statusFilter === 'all' && roleFilter === 'all' && inventoryFilter === 'all', tone: 'text-noc-white', select: () => { setStatusFilter('all'); setRoleFilter('all'); setInventoryFilter('all'); } },
+    { label: 'Online', value: counts.online, active: statusFilter === 'online', tone: 'text-noc-green', select: () => setStatusFilter('online') },
+    { label: 'Offline', value: counts.offline, active: statusFilter === 'offline', tone: 'text-noc-red', select: () => setStatusFilter('offline') },
+    { label: 'Unknown', value: counts.unknown, active: statusFilter === 'unknown', tone: 'text-noc-blue', select: () => setStatusFilter('unknown') },
+    { label: 'Router reported', value: classificationCounts.router_reported ?? devices.filter((device) => (device.source_classifications || []).includes('ROUTER_REPORTED')).length, active: inventoryFilter === 'router', tone: 'text-noc-green', select: () => { setInventoryFilter('router'); setStatusFilter('all'); } },
+    { label: 'Newly discovered', value: classificationCounts.newly_discovered ?? devices.filter((device) => device.is_newly_discovered).length, active: inventoryFilter === 'new', tone: 'text-noc-blue', select: () => { setInventoryFilter('new'); setStatusFilter('all'); } },
+  ];
 
   return (
-    <main className="flex-1 p-6 space-y-6 noc-grid-bg overflow-y-auto">
+    <main className="flex-1 min-w-0 p-3 sm:p-4 xl:p-6 space-y-5 noc-grid-bg overflow-y-auto">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -810,69 +824,27 @@ export default function DeviceDiscovery() {
       </section>
 
       {/* Summary Counts, Search, & Filter Toolbar */}
-      <section className="bg-noc-card/90 border border-noc-muted/20 rounded-lg p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div
-            data-testid="summary-counts"
-            className="flex flex-wrap items-center gap-2 font-mono text-xs"
-          >
+      <section className="bg-noc-card/90 border border-noc-muted/20 rounded-lg p-3 sm:p-5 space-y-4">
+        <div data-testid="summary-counts" className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+          {summaryCards.map((card) => (
             <button
+              key={card.label}
               type="button"
-              onClick={() => {
-                setStatusFilter('all');
-                setRoleFilter('all');
-              }}
-              className={`px-3 py-1.5 rounded border cursor-pointer ${
-                statusFilter === 'all' && roleFilter === 'all'
-                  ? 'bg-noc-blue/20 border-noc-blue text-noc-white'
-                  : 'bg-noc-dark border-noc-muted/25 text-noc-muted hover:text-noc-white'
-              }`}
+              onClick={card.select}
+              className={`min-w-0 rounded border px-3 py-2.5 text-left transition-colors ${card.active ? 'bg-noc-blue/15 border-noc-blue/60' : 'bg-noc-dark border-noc-muted/20 hover:border-noc-blue/40'}`}
             >
-              TOTAL: <strong className="text-noc-white">{counts.total}</strong>
+              <span className="block truncate font-display text-[10px] uppercase tracking-wider text-noc-muted">{card.label}</span>
+              <strong className={`mt-1 block font-mono text-lg ${card.tone}`}>{card.value ?? 0}</strong>
             </button>
+          ))}
+        </div>
+
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setStatusFilter('online')}
-              className={`px-3 py-1.5 rounded border cursor-pointer ${
-                statusFilter === 'online'
-                  ? 'bg-noc-green/20 border-noc-green text-noc-green'
-                  : 'bg-noc-dark border-noc-muted/25 text-noc-green/80 hover:border-noc-green/50'
-              }`}
-            >
-              ONLINE: <strong>{counts.online}</strong>
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('offline')}
-              className={`px-3 py-1.5 rounded border cursor-pointer ${
-                statusFilter === 'offline'
-                  ? 'bg-noc-red/20 border-noc-red text-noc-red'
-                  : 'bg-noc-dark border-noc-muted/25 text-noc-red/80 hover:border-noc-red/50'
-              }`}
-            >
-              OFFLINE: <strong>{counts.offline}</strong>
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('unknown')}
-              className={`px-3 py-1.5 rounded border cursor-pointer ${
-                statusFilter === 'unknown'
-                  ? 'bg-noc-blue/20 border-noc-blue text-noc-blue'
-                  : 'bg-noc-dark border-noc-muted/25 text-noc-blue/80 hover:border-noc-blue/50'
-              }`}
-            >
-              UNKNOWN: <strong>{counts.unknown}</strong>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setRoleFilter((prev) => (prev === 'gateway' ? 'all' : 'gateway'))
-              }
-              className={`px-3 py-1.5 rounded border cursor-pointer ${
-                roleFilter === 'gateway'
-                  ? 'bg-noc-blue/20 border-noc-blue text-noc-white'
-                  : 'bg-noc-dark border-noc-muted/25 text-noc-muted hover:text-noc-white'
-              }`}
+              onClick={() => setRoleFilter((prev) => (prev === 'gateway' ? 'all' : 'gateway'))}
+              className={`px-3 py-1.5 rounded border font-mono text-[11px] cursor-pointer ${roleFilter === 'gateway' ? 'bg-noc-blue/20 border-noc-blue text-noc-white' : 'bg-noc-dark border-noc-muted/25 text-noc-muted hover:text-noc-white'}`}
             >
               GATEWAY ONLY
             </button>
@@ -891,7 +863,7 @@ export default function DeviceDiscovery() {
             </select>
           </div>
 
-          <div className="w-full sm:w-72">
+          <div className="w-full md:w-72">
             <input
               type="search"
               data-testid="device-search-input"
@@ -904,7 +876,7 @@ export default function DeviceDiscovery() {
         </div>
 
         {/* Device Inventory Table */}
-        <div className="overflow-x-auto" data-testid="device-inventory-table">
+        <div className="overflow-visible md:overflow-x-auto" data-testid="device-inventory-table">
           {filteredDevices.length === 0 ? (
             <div className="py-10 text-center font-mono text-xs text-noc-muted bg-noc-dark/60 rounded border border-noc-muted/15">
               {devices.length === 0
@@ -912,20 +884,17 @@ export default function DeviceDiscovery() {
                 : 'No inventoried devices match the active search/filter criteria.'}
             </div>
           ) : (
-            <table className="w-full text-left border-collapse">
-              <thead>
+            <table className="block w-full text-left border-collapse md:table">
+              <thead className="hidden md:table-header-group">
                 <tr className="border-b border-noc-muted/20 font-display text-xs uppercase tracking-wider text-noc-muted">
                   <th className="py-2.5 px-3">Role / IPv4</th>
                   <th className="py-2.5 px-3">Device Name &amp; Source</th>
-                  <th className="py-2.5 px-3">Detected Hostname</th>
-                  <th className="py-2.5 px-3">MAC Address</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3">Discovery Sources</th>
-                  <th className="py-2.5 px-3">First / Last Seen</th>
                   <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-noc-muted/15 text-xs">
+              <tbody className="block md:table-row-group md:divide-y md:divide-noc-muted/15 text-xs">
                 {filteredDevices.map((dev) => {
                   const detectedHost = dev.detected_hostname ?? dev.hostname ?? null;
                   const customName = dev.custom_device_name ?? null;
@@ -944,12 +913,13 @@ export default function DeviceDiscovery() {
                     <tr
                       key={dev.device_id}
                       data-testid={`device-row-${dev.ip_address}`}
-                      className={`hover:bg-noc-dark/70 transition-colors ${
+                      className={`mb-2 block rounded border border-noc-muted/15 px-2 py-1 transition-colors md:mb-0 md:table-row md:rounded-none md:border-0 md:px-0 md:py-0 md:hover:bg-noc-dark/70 ${
                         dev.is_gateway ? 'bg-noc-blue/5' : ''
                       }`}
                     >
                       {/* Role / IPv4 */}
-                      <td className="py-3 px-3 align-top">
+                      <td className="block py-2 px-2 align-top md:table-cell md:py-3 md:px-3">
+                        <span className="mb-1 block font-display text-[10px] uppercase tracking-wider text-noc-muted md:hidden">Device / IPv4</span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono font-semibold text-noc-white">
                             {dev.ip_address}
@@ -975,7 +945,8 @@ export default function DeviceDiscovery() {
                       </td>
 
                       {/* Device Name (Manual priority over Detected) & Inline Editor */}
-                      <td className="py-3 px-3 align-top min-w-[200px]">
+                      <td className="block py-2 px-2 align-top md:table-cell md:py-3 md:px-3 md:min-w-[190px]">
+                        <span className="mb-1 block font-display text-[10px] uppercase tracking-wider text-noc-muted md:hidden">Device name</span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {displayName ? (
                             <span className="font-sans font-semibold text-noc-white">
@@ -996,6 +967,20 @@ export default function DeviceDiscovery() {
                             Custom Name: {customName}
                           </div>
                         )}
+
+                        <details className="mt-1.5 text-[10px] font-mono text-noc-muted">
+                          <summary className="w-fit cursor-pointer text-noc-blue hover:text-noc-white">More device details</summary>
+                          <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 rounded bg-noc-bg/70 p-2">
+                            <span>Detected hostname: <strong className="font-normal text-noc-white">{detectedHost || 'Unavailable'}</strong>{dev.hostname_source ? ` via ${dev.hostname_source}` : ''}</span>
+                            <span>MAC: <strong className="font-normal text-noc-white">{dev.mac_address || 'Unavailable'}</strong>{dev.is_randomized_mac ? ' · LOCAL / RANDOMIZED (INFERRED)' : ''}</span>
+                            <span>Type: <strong className="font-normal text-noc-white">{dev.device_type || 'Unclassified'}</strong>{dev.device_type_origin ? ` · ${dev.device_type_origin}` : ''}</span>
+                            <span>OS: <strong className="font-normal text-noc-white">{dev.operating_system || 'Unavailable'}</strong></span>
+                            <span>Network / interface: <strong className="font-normal text-noc-white">{dev.network_profile_id || 'Unavailable'} / {dev.interface_name || 'Unavailable'}</strong></span>
+                            <span>First seen: <strong className="font-normal text-noc-white">{dev.first_seen_at || 'Unavailable'}</strong></span>
+                            <span>Last seen: <strong className="font-normal text-noc-white">{dev.last_seen_at || 'Unavailable'}</strong></span>
+                            {dev.relationships?.map((rel, index) => <span key={`${rel.relationship_type || rel.label}-${index}`}>Relationship: <strong className="font-normal text-noc-white">{rel.label}</strong> · {rel.origin || 'unknown'} · {rel.confidence || 'unknown'}</span>)}
+                          </div>
+                        </details>
 
                         {isEditingThis && (
                           <form
@@ -1030,53 +1015,15 @@ export default function DeviceDiscovery() {
                         )}
                       </td>
 
-                      {/* Detected Hostname (Always kept separate from Custom Name) */}
-                      <td className="py-3 px-3 align-top">
-                        {detectedHost ? (
-                          <div className="space-y-0.5">
-                            <span className="font-mono text-noc-white block">
-                              {detectedHost}
-                            </span>
-                            {dev.hostname_source && (
-                              <span className="font-mono text-[10px] text-noc-muted block">
-                                via {dev.hostname_source}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="font-mono italic text-noc-muted">
-                            Unavailable
-                          </span>
-                        )}
-                      </td>
-
-                      {/* MAC Address */}
-                      <td className="py-3 px-3 align-top">
-                        {dev.mac_address ? (
-                          <div>
-                            <span className="font-mono text-noc-white">
-                              {dev.mac_address}
-                            </span>
-                            {dev.is_randomized_mac && (
-                              <span className="block font-mono text-[10px] text-noc-blue mt-0.5">
-                                LOCAL / RANDOMIZED (INFERRED)
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="font-mono italic text-noc-muted">
-                            Unavailable
-                          </span>
-                        )}
-                      </td>
-
                       {/* Status */}
-                      <td className="py-3 px-3 align-top">
+                      <td className="block py-2 px-2 align-top md:table-cell md:py-3 md:px-3">
+                        <span className="mb-1 block font-display text-[10px] uppercase tracking-wider text-noc-muted md:hidden">Status</span>
                         <StatusBadge status={dev.status} />
                       </td>
 
                       {/* Discovery Sources */}
-                      <td className="py-3 px-3 align-top">
+                      <td className="block py-2 px-2 align-top md:table-cell md:py-3 md:px-3">
+                        <span className="mb-1 block font-display text-[10px] uppercase tracking-wider text-noc-muted md:hidden">Evidence sources</span>
                         <div className="flex flex-wrap gap-1">
                           {(dev.discovery_sources?.length
                             ? dev.discovery_sources
@@ -1094,15 +1041,10 @@ export default function DeviceDiscovery() {
                         {dev.relationships?.length > 0 && <span className="block mt-1 font-mono text-[10px] text-noc-muted">{dev.relationships.slice(0, 2).map((rel) => rel.label).join(' · ')}</span>}
                       </td>
 
-                      {/* Timestamps */}
-                      <td className="py-3 px-3 align-top font-mono text-[11px] text-noc-muted">
-                        <div>First: {dev.first_seen_at}</div>
-                        <div className="text-noc-white">Last: {dev.last_seen_at}</div>
-                      </td>
-
                       {/* Actions (INSPECT kept first for Phase 03 test compatibility) */}
-                      <td className="py-3 px-3 align-top text-right">
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                      <td className="block py-2 px-2 align-top md:table-cell md:py-3 md:px-3 md:text-right">
+                        <span className="mb-1 block font-display text-[10px] uppercase tracking-wider text-noc-muted md:hidden">Actions</span>
+                        <div className="inline-flex flex-wrap justify-start gap-1.5 md:justify-end">
                           <button
                             type="button"
                             onClick={() => handleInspectDevice(dev.device_id)}

@@ -389,6 +389,18 @@ Interface: 192.168.10.10 --- 0x12
     hist = fresh_disc.get_scan_history()
     assert hist.count == 3
 
+    graph_res = client.get("/api/v1/discovery/relationships")
+    assert graph_res.status_code == 200, graph_res.text
+    graph = graph_res.json()
+    historical_nodes = [node for node in graph["nodes"] if node.get("is_historical")]
+    assert any(node["node_id"] == macless_id for node in historical_nodes)
+    assert any(
+        edge["source_id"] == macless_id
+        and edge["relationship_type"] == "HISTORICAL_NETWORK_ASSOCIATION"
+        for edge in graph["edges"]
+    )
+    assert all(edge.get("evidence") for edge in graph["edges"])
+
 
 def test_empty_discovery_results(discovery_env):
     client, runner, _, _ = discovery_env
@@ -692,5 +704,52 @@ def test_router_configuration_diagnostics_and_relationship_graph(discovery_env):
 
     graph = client.get("/api/v1/discovery/relationships")
     assert graph.status_code == 200, graph.text
-    assert graph.json()["network_profile_id"]
-    assert any(edge["relationship_type"] == "SAME_OBSERVED_SUBNET" for edge in graph.json()["edges"])
+    graph_body = graph.json()
+    assert graph_body["network_profile_id"]
+    assert any(edge["relationship_type"] == "SAME_OBSERVED_SUBNET" for edge in graph_body["edges"])
+
+    node_ids = [node["node_id"] for node in graph_body["nodes"]]
+    assert len(node_ids) == len(set(node_ids))
+    device_ids = {
+        device["device_id"]
+        for device in client.get("/api/v1/discovery/devices").json()["devices"]
+    }
+    assert device_ids <= set(node_ids)
+    gateway_record_id = next(
+        device["device_id"]
+        for device in client.get("/api/v1/discovery/devices").json()["devices"]
+        if device["ip_address"] == "192.168.10.1"
+    )
+    gateway_nodes = [node for node in graph_body["nodes"] if node.get("ip_address") == "192.168.10.1"]
+    assert len(gateway_nodes) == 1
+    assert gateway_nodes[0]["node_id"] == gateway_record_id
+    assert any(node["node_type"] == "network_interface" for node in graph_body["nodes"])
+    gateway_edge = next(
+        edge for edge in graph_body["edges"]
+        if edge["relationship_type"] == "DEFAULT_GATEWAY_FOR_SUBNET"
+    )
+    assert gateway_edge["origin"] == "detected"
+    assert gateway_edge["confidence"] == "high"
+    assert "Windows reports" in gateway_edge["evidence"]
+    interface_edge = next(
+        edge for edge in graph_body["edges"]
+        if edge["relationship_type"] == "SAME_NETWORK_INTERFACE"
+    )
+    assert interface_edge["target_id"].startswith("interface:")
+    assert interface_edge["confidence"] == "high"
+    same_gateway_edges = [
+        edge for edge in graph_body["edges"]
+        if edge["relationship_type"] == "SAME_GATEWAY"
+    ]
+    assert same_gateway_edges
+    assert all(edge["confidence"] in {"medium", "high"} for edge in same_gateway_edges)
+    assert any(edge["confidence"] == "medium" for edge in same_gateway_edges)
+    assert any(edge["confidence"] == "high" for edge in same_gateway_edges)
+    assert all(
+        edge["source_id"] in set(node_ids) and edge["target_id"] in set(node_ids)
+        for edge in graph_body["edges"]
+    )
+    assert all(edge.get("evidence") for edge in graph_body["edges"])
+
+    repeated_graph = client.get("/api/v1/discovery/relationships").json()
+    assert {node["node_id"] for node in repeated_graph["nodes"]} == set(node_ids)

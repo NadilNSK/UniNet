@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import DeviceDiscovery from '../components/DeviceDiscovery';
@@ -276,6 +276,10 @@ describe('Phase 03 Device Discovery UI', () => {
     expect(screen.getByTestId('device-row-192.168.30.42')).toHaveTextContent(
       'Prev IP: 192.168.30.19'
     );
+    const detailsRow = screen.getByTestId('device-row-192.168.30.42');
+    fireEvent.click(within(detailsRow).getByText('More device details'));
+    expect(detailsRow.querySelector('details')).toHaveAttribute('open');
+    expect(detailsRow).toHaveTextContent('02:AA:11:22:33:44');
 
     // Search filtering
     const searchBox = screen.getByTestId('device-search-input');

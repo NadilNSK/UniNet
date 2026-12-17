@@ -5,6 +5,7 @@ import Dashboard from './components/Dashboard';
 import NetworkManager from './components/NetworkManager';
 import UniversalNetworkOverview from './components/UniversalNetworkOverview';
 import DeviceDiscovery from './components/DeviceDiscovery';
+import NetworkTopology from './components/NetworkTopology';
 import {
   FALLBACK_MODULES,
   fetchHealthStatus,
@@ -16,6 +17,7 @@ const MAX_HISTORY_POINTS = 12;
 
 export default function App() {
   const [activeView, setActiveView] = useState('overview');
+  const [topologyDeviceId, setTopologyDeviceId] = useState(null);
   const [connectionState, setConnectionState] = useState('checking');
   const [healthData, setHealthData] = useState(null);
   const [modules, setModules] = useState(FALLBACK_MODULES);
@@ -58,6 +60,12 @@ export default function App() {
     }
   }, []);
 
+  const openDeviceIntelligence = useCallback((deviceId) => {
+    setTopologyDeviceId(deviceId);
+    setActiveView('discovery');
+  }, []);
+  const clearTopologyDeviceId = useCallback(() => setTopologyDeviceId(null), []);
+
   useEffect(() => {
     const controller = new AbortController();
     probeBackend(controller.signal);
@@ -86,7 +94,12 @@ export default function App() {
         ) : activeView === 'universal-detection' ? (
           <UniversalNetworkOverview />
         ) : activeView === 'discovery' ? (
-          <DeviceDiscovery />
+          <DeviceDiscovery
+            initialDeviceId={topologyDeviceId}
+            onInitialDeviceIdHandled={clearTopologyDeviceId}
+          />
+        ) : activeView === 'topology' ? (
+          <NetworkTopology onOpenDeviceIntelligence={openDeviceIntelligence} />
         ) : (
           <Dashboard
             connectionState={connectionState}
