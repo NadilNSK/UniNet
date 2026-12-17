@@ -20,6 +20,7 @@ Covers all 14 required test scenarios without executing any live network scan:
 from __future__ import annotations
 
 import ipaddress
+import socket
 import time
 from pathlib import Path
 import pytest
@@ -32,6 +33,7 @@ from app.services.network_discovery import (
     DiscoveryUnavailableError,
     WindowsNetworkDiscoveryService,
     calculate_local_subnet,
+    default_reverse_dns_lookup,
     is_locally_administered_mac,
     normalize_mac_address,
     parse_windows_arp_table,
@@ -486,3 +488,117 @@ def test_unauthorized_scope_restrictions_and_scan_timeout(discovery_env):
 
     hist_res = client.get("/api/v1/discovery/history").json()
     assert any(scan["status"] == "timed_out" for scan in hist_res["scans"])
+
+
+def test_default_reverse_dns_lookup_success_herror_gaierror_and_timeout(monkeypatch):
+    # 1) Successful reverse DNS lookup (strips trailing dot)
+    monkeypatch.setattr(
+        socket,
+        "gethostbyaddr",
+        lambda ip: ("core-gateway.lan.", [], [ip]),
+    )
+    assert default_reverse_dns_lookup("192.168.10.1", timeout_seconds=0.5) == "core-gateway.lan"
+
+    # Raw IP echo is treated as unresolvable
+    monkeypatch.setattr(
+        socket,
+        "gethostbyaddr",
+        lambda ip: (ip, [], [ip]),
+    )
+    assert default_reverse_dns_lookup("192.168.10.2", timeout_seconds=0.5) is None
+
+    # 2) Hostname not found (Windows Errno 11004 socket.herror) -> None, no AttributeError
+    def _raise_herror(_ip: str):
+        raise socket.herror(11004, "host not found")
+
+    monkeypatch.setattr(socket, "gethostbyaddr", _raise_herror)
+    assert default_reverse_dns_lookup("192.168.10.25", timeout_seconds=0.5) is None
+
+    # 3) Resolution failure (socket.gaierror) -> None
+    def _raise_gaierror(_ip: str):
+        raise socket.gaierror(11001, "getaddrinfo failed")
+
+    monkeypatch.setattr(socket, "gethostbyaddr", _raise_gaierror)
+    assert default_reverse_dns_lookup("192.168.10.30", timeout_seconds=0.5) is None
+
+    # 4) Reverse DNS timeout -> returns None promptly without blocking
+    def _slow_lookup(ip: str):
+        time.sleep(0.35)
+        return ("delayed.lan", [], [ip])
+
+    monkeypatch.setattr(socket, "gethostbyaddr", _slow_lookup)
+    t0 = time.monotonic()
+    assert default_reverse_dns_lookup("192.168.10.40", timeout_seconds=0.05) is None
+    assert (time.monotonic() - t0) < 0.30
+
+
+def test_scan_continues_with_default_reverse_dns_when_hostnames_fail_and_persists(
+    tmp_path: Path, monkeypatch
+):
+    """End-to-end scan using default_reverse_dns_lookup when PTR lookups fail."""
+    db_file = tmp_path / "rdns_regression.db"
+    runner = FakeDiscoveryCommandRunner()
+
+    def _mixed_gethostbyaddr(ip: str):
+        if ip == "192.168.10.1":
+            return ("edge-gw.corp.", [], [ip])
+        if ip == "192.168.10.25":
+            raise socket.herror(11004, "host not found")
+        raise socket.gaierror(11001, "non-recoverable failure in name resolution")
+
+    monkeypatch.setattr(socket, "gethostbyaddr", _mixed_gethostbyaddr)
+
+    settings = Settings(
+        UNINET_ENV="testing",
+        UNINET_DB_PATH=str(db_file),
+        UNINET_SCHEMA_PATH=str(DEFAULT_SCHEMA_PATH),
+    )
+    net_service = WindowsNetworkManagerService(
+        db_path=db_file,
+        command_runner=runner,
+        platform_name="win32",
+    )
+    # Use the real default_reverse_dns_lookup (no custom reverse_dns_resolver injected)
+    disc_service = WindowsNetworkDiscoveryService(
+        network_service=net_service,
+        db_path=db_file,
+        command_runner=runner,
+        platform_name="win32",
+        local_hostname_getter=lambda: "soc-analyst-pc",
+        default_max_probe_hosts=8,
+        ping_timeout_ms=100,
+        scan_timeout_seconds=10.0,
+    )
+    app = create_app(
+        settings=settings,
+        network_service=net_service,
+        discovery_service=disc_service,
+    )
+
+    with TestClient(app) as client:
+        scan_res = client.post(
+            "/api/v1/discovery/scan",
+            json={"confirm_authorized_local_scan": True, "max_probe_hosts": 6},
+        )
+        assert scan_res.status_code == 200
+        data = scan_res.json()
+        assert data["success"] is True
+        assert data["counts"]["total"] == 4
+
+        by_ip = {d["ip_address"]: d for d in data["devices"]}
+        assert by_ip["192.168.10.1"]["hostname"] == "edge-gw.corp"
+        assert by_ip["192.168.10.1"]["hostname_origin"] == "discovered"
+        assert by_ip["192.168.10.25"]["hostname"] is None
+        assert by_ip["192.168.10.25"]["hostname_origin"] == "unavailable"
+        assert by_ip["192.168.10.30"]["hostname"] is None
+        assert by_ip["192.168.10.30"]["hostname_origin"] == "unavailable"
+
+        # Verify SQLite persistence via /devices and /history
+        devs_res = client.get("/api/v1/discovery/devices")
+        assert devs_res.status_code == 200
+        assert devs_res.json()["counts"]["total"] == 4
+
+        hist_res = client.get("/api/v1/discovery/history")
+        assert hist_res.status_code == 200
+        assert hist_res.json()["count"] == 1
+        assert hist_res.json()["scans"][0]["status"] == "completed"

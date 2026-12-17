@@ -394,21 +394,24 @@ def default_reverse_dns_lookup(
     ip_str: str, timeout_seconds: float = DEFAULT_DNS_TIMEOUT_SECONDS
 ) -> str | None:
     """Perform a bounded reverse DNS lookup; returns None when unresolvable."""
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(socket.gethostbyaddr, ip_str)
-        try:
-            host, _, _ = future.result(timeout=max(0.1, timeout_seconds))
-            cleaned = (host or "").strip().rstrip(".")
-            if not cleaned or cleaned == ip_str:
-                return None
-            return cleaned
-        except (
-            concurrent.futures.TimeoutExpired,
-            socket.herror,
-            socket.gaierror,
-            OSError,
-        ):
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(socket.gethostbyaddr, ip_str)
+    try:
+        host, _, _ = future.result(timeout=max(0.05, timeout_seconds))
+        cleaned = (host or "").strip().rstrip(".")
+        if not cleaned or cleaned == ip_str:
             return None
+        return cleaned
+    except (
+        concurrent.futures.TimeoutError,
+        TimeoutError,
+        socket.herror,
+        socket.gaierror,
+        OSError,
+    ):
+        return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def default_local_hostname_getter() -> str | None:
@@ -969,11 +972,60 @@ class WindowsNetworkDiscoveryService:
             if scope.default_gateway:
                 candidate_ips.add(scope.default_gateway)
 
-            observations: list[dict] = []
-            for ip_str in sorted(
+            def _safe_resolve_remote_hostname(target_ip: str) -> tuple[str, str | None]:
+                try:
+                    return target_ip, self._reverse_dns(target_ip)
+                except (
+                    concurrent.futures.TimeoutError,
+                    TimeoutError,
+                    socket.herror,
+                    socket.gaierror,
+                    OSError,
+                ):
+                    return target_ip, None
+
+            sorted_candidates = sorted(
                 candidate_ips, key=lambda s: ipaddress.IPv4Address(s)
-            ):
+            )
+            remote_candidates = [
+                ip for ip in sorted_candidates if ip != scope.local_ipv4
+            ]
+            resolved_hostnames: dict[str, str | None] = {}
+
+            if remote_candidates:
                 _check_deadline("reverse_dns_resolution")
+                dns_remaining = max(0.05, deadline - time.monotonic())
+                dns_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(MAX_PING_WORKERS, len(remote_candidates))
+                )
+                try:
+                    dns_futures = {
+                        dns_pool.submit(_safe_resolve_remote_hostname, ip): ip
+                        for ip in remote_candidates
+                    }
+                    done_dns, not_done_dns = concurrent.futures.wait(
+                        dns_futures.keys(), timeout=dns_remaining
+                    )
+                    if not_done_dns:
+                        for pending in not_done_dns:
+                            pending.cancel()
+                        raise DiscoveryTimeoutError(
+                            f"Discovery scan timed out during reverse DNS resolution (limit: {self._scan_timeout_seconds}s)."
+                        )
+                    for fut in done_dns:
+                        r_ip, r_host = fut.result()
+                        resolved_hostnames[r_ip] = r_host
+                finally:
+                    dns_pool.shutdown(wait=False, cancel_futures=True)
+
+            try:
+                local_host_name = self._local_hostname()
+            except OSError:
+                local_host_name = None
+
+            observations: list[dict] = []
+            for ip_str in sorted_candidates:
+                _check_deadline("assembling_observations")
                 is_local = ip_str == scope.local_ipv4
                 is_gw = bool(
                     scope.default_gateway and ip_str == scope.default_gateway
@@ -1015,11 +1067,11 @@ class WindowsNetworkDiscoveryService:
                 else:
                     dev_status = "unknown"
 
-                # Resolve hostname (local OS hostname for self, reverse DNS otherwise)
-                if is_local:
-                    hostname = self._local_hostname()
-                else:
-                    hostname = self._reverse_dns(ip_str)
+                hostname = (
+                    local_host_name
+                    if is_local
+                    else resolved_hostnames.get(ip_str)
+                )
 
                 gw_det_source: str | None = None
                 if is_gw:
