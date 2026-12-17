@@ -7,6 +7,7 @@ UniNet uses **Pytest** for backend verification and **Vitest** (+ React Testing 
 - `test_health.py` — Validates `/`, `/health`, `/api/health`, `/api/v1/health`, and `/api/v1/system/overview` response contracts using an isolated temporary SQLite database.
 - `test_database.py` — Validates SQLite bootstrap creation, baseline metadata seeding, and missing-database handling.
 - `test_network_manager.py` — Validates Phase 01 Windows Network Connection Manager using mocked OS commands (`ipconfig`, `netsh`): current Wi-Fi/Ethernet detection, network switching SQLite persistence, available Wi-Fi scan parsing, empty scan results, open/saved-profile/password connections, disconnection, missing adapter handling, invalid inputs, unsupported OS platforms, Windows permission restrictions, and strict credential redaction.
+- `test_universal_detection.py` — Validates Phase 02 Universal Network Detection using mocked OS telemetry: Wi-Fi/IPv6 detection without SSID ownership claims, Ethernet + VPN + virtual private multi-interface classification, disconnected interfaces, missing gateway/DNS handling, unknown network types, mobile hotspot inference, manual user labels vs OS-detected facts, profile refresh on IP/gateway/VPN changes, and unsupported platform responses.
 
 Run from repository root:
 
@@ -18,6 +19,7 @@ Run from repository root:
 
 - `App.test.jsx` — Validates NOC/SOC Command Baseline dashboard rendering, healthy FastAPI communication, Recharts heartbeat container mounting, and standalone offline resilience.
 - `NetworkManager.test.jsx` — Validates Phase 01 Network Connection Manager navigation, current connection & Ethernet rendering, Wi-Fi refresh, password connection, disconnection, error display, and network switch detection notifications.
+- `UniversalNetworkOverview.test.jsx` — Validates Phase 02 Universal Network Overview rendering, active/inactive interface cards, VPN status, unavailable value rendering, manual profile labelling, and environment change notifications.
 
 Run from `frontend/`:
 

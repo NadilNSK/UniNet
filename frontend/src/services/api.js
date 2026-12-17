@@ -1,5 +1,5 @@
 /**
- * UniNet API Client (Phase 00 Health + Phase 01 Network Connection Manager)
+ * UniNet API Client (Phase 00 Health + Phase 01 Connection Manager + Phase 02 Universal Detection)
  * Communicates with the FastAPI backend via Vite proxy (/api) or VITE_API_BASE_URL.
  * Designed to fail gracefully so the frontend can run independently when backend is offline.
  */
@@ -191,6 +191,60 @@ export async function disconnectWifiNetwork({ interfaceName = null } = {}) {
   if (!response.ok) {
     throw new Error(
       await extractApiErrorMessage(response, 'Failed to disconnect Wi-Fi interface')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchNetworkDetection(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/detection`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to fetch universal network detection')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchNetworkProfiles(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/profiles`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to fetch network environment profiles')
+    );
+  }
+
+  return response.json();
+}
+
+export async function updateNetworkProfileLabel({ networkId, label = null }) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/network/profiles/label`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      network_id: networkId,
+      label: label || null,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to update network profile label')
     );
   }
 

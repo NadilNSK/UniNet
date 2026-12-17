@@ -1,7 +1,7 @@
-"""Modular FastAPI routes for Phase 01 – Network Connection Manager.
+"""Modular FastAPI routes for Phase 01 (Connection Manager) & Phase 02 (Universal Network Detection).
 
 Keeps HTTP routing strictly separated from OS networking business logic in
-`WindowsNetworkManagerService`.
+`WindowsNetworkManagerService` and reuses `/api/v1/network/interfaces` without duplication.
 """
 
 from fastapi import APIRouter, Depends, Request
@@ -10,13 +10,17 @@ from app.schemas.network import (
     AvailableWifiResponse,
     CurrentNetworkResponse,
     NetworkInterfacesResponse,
+    NetworkProfileLabelRequest,
+    NetworkProfileLabelResponse,
+    NetworkProfilesListResponse,
+    UniversalNetworkDetectionResponse,
     WifiActionResponse,
     WifiConnectRequest,
     WifiDisconnectRequest,
 )
 from app.services.network_manager import WindowsNetworkManagerService
 
-router = APIRouter(prefix="/api/v1/network", tags=["Network Manager"])
+router = APIRouter(prefix="/api/v1/network", tags=["Network Intelligence"])
 
 
 def get_network_service(request: Request) -> WindowsNetworkManagerService:
@@ -78,5 +82,33 @@ def disconnect_from_wifi(
 def list_network_interfaces(
     service: WindowsNetworkManagerService = Depends(get_network_service),
 ) -> NetworkInterfacesResponse:
-    """List Ethernet and Wi-Fi network adapters with active Ethernet detection."""
+    """List active and inactive Ethernet, Wi-Fi, and VPN interfaces (shared Phase 01/02 endpoint)."""
     return service.get_network_interfaces()
+
+
+@router.get("/detection", response_model=UniversalNetworkDetectionResponse)
+def get_universal_detection(
+    service: WindowsNetworkManagerService = Depends(get_network_service),
+) -> UniversalNetworkDetectionResponse:
+    """Identify and classify active/inactive interfaces, VPN state, and environment profiles."""
+    return service.get_universal_network_detection()
+
+
+@router.get("/profiles", response_model=NetworkProfilesListResponse)
+def list_environment_profiles(
+    service: WindowsNetworkManagerService = Depends(get_network_service),
+) -> NetworkProfilesListResponse:
+    """Return observed network environment profiles persisted in SQLite."""
+    return service.get_network_profiles()
+
+
+@router.post("/profiles/label", response_model=NetworkProfileLabelResponse)
+def assign_network_profile_label(
+    payload: NetworkProfileLabelRequest,
+    service: WindowsNetworkManagerService = Depends(get_network_service),
+) -> NetworkProfileLabelResponse:
+    """Assign or clear a user-provided manual classification label on an observed network profile."""
+    return service.label_network_profile(
+        network_id=payload.network_id,
+        label=payload.label,
+    )

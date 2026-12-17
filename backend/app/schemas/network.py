@@ -99,6 +99,31 @@ class AvailableWifiResponse(BaseModel):
     timestamp: str
 
 
+SUPPORTED_NETWORK_TYPES = (
+    "Wi-Fi",
+    "Ethernet",
+    "University Wi-Fi",
+    "Home Wi-Fi",
+    "Office Wi-Fi",
+    "Corporate LAN",
+    "Mobile Hotspot",
+    "Public Wi-Fi",
+    "VPN",
+    "Other private networks",
+)
+
+ALLOWED_USER_LABELS = (
+    "Home",
+    "University",
+    "Office",
+    "Public",
+    "Corporate",
+)
+
+DetectionSource = Literal["detected", "inferred", "user-labelled", "unavailable"]
+DetectionConfidence = Literal["high", "medium", "low", "user-defined"]
+
+
 class NetworkInterfaceItem(BaseModel):
     name: str
     description: str | None = None
@@ -107,19 +132,28 @@ class NetworkInterfaceItem(BaseModel):
     is_active: bool
     is_primary: bool = False
     is_virtual: bool = False
+    is_vpn: bool = False
+    is_mobile_hotspot: bool = False
     mac_address: str | None = None
     ipv4_address: str | None = None
+    ipv6_address: str | None = None
+    ipv6_addresses: list[str] = Field(default_factory=list)
     subnet_mask: str | None = None
     default_gateway: str | None = None
     dns_servers: list[str] = Field(default_factory=list)
     ssid: str | None = None
     signal_percent: int | None = None
+    detected_network_type: str = "Unknown"
+    detection_source: DetectionSource = "detected"
 
 
 class NetworkInterfacesResponse(BaseModel):
     total_count: int = Field(..., ge=0)
+    active_count: int = Field(default=0, ge=0)
+    inactive_count: int = Field(default=0, ge=0)
     active_ethernet_count: int = Field(..., ge=0)
     ethernet_connected: bool
+    vpn_connected: bool = False
     interfaces: list[NetworkInterfaceItem] = Field(default_factory=list)
     timestamp: str
 
@@ -197,4 +231,139 @@ class WifiActionResponse(BaseModel):
     interface_name: str | None = None
     message: str
     used_saved_profile: bool = False
+    timestamp: str
+
+
+class NetworkEnvironmentProfile(BaseModel):
+    network_id: str = Field(..., description="Deterministic local network environment ID")
+    ssid: str | None = Field(
+        default=None, description="Wi-Fi SSID if applicable; None when unavailable"
+    )
+    interface_name: str
+    connection_type: str = Field(
+        ..., description="Underlying connection transport (Wi-Fi, Ethernet, VPN, Other)"
+    )
+    detected_category: str = Field(
+        ..., description="OS/adapter classification prior to any user-assigned label"
+    )
+    user_label: str | None = Field(
+        default=None,
+        description="User-provided manual label (Home, University, Office, Public, Corporate)",
+    )
+    network_category: str = Field(
+        ..., description="Effective network classification combining detection and user label"
+    )
+    gateway_address: str | None = None
+    local_ip: str | None = None
+    ipv6_address: str | None = None
+    subnet_mask: str | None = None
+    dns_servers: list[str] = Field(default_factory=list)
+    first_detected_at: str
+    last_detected_at: str
+    detection_source: DetectionSource
+    detection_confidence: DetectionConfidence
+    classification_notes: list[str] = Field(default_factory=list)
+    is_active: bool = False
+
+
+class VpnStatusSummary(BaseModel):
+    vpn_detected: bool = Field(
+        ..., description="Whether one or more VPN/tunnel interfaces exist on the host"
+    )
+    vpn_connected: bool = Field(
+        ..., description="Whether at least one VPN interface is currently active"
+    )
+    active_vpn_interfaces: list[str] = Field(default_factory=list)
+    vpn_interfaces: list[NetworkInterfaceItem] = Field(default_factory=list)
+    detection_source: DetectionSource = "detected"
+
+
+class InterfacesCountSummary(BaseModel):
+    total_count: int = Field(..., ge=0)
+    active_count: int = Field(..., ge=0)
+    inactive_count: int = Field(..., ge=0)
+
+
+class NetworkChangeSummary(BaseModel):
+    changed: bool = False
+    changes: list[str] = Field(default_factory=list)
+    last_change_at: str | None = None
+
+
+class UniversalNetworkDetectionResponse(BaseModel):
+    connected: bool
+    active_network: NetworkEnvironmentProfile | None = None
+    detected_network_type: str = Field(
+        ..., description="Effective network classification for the active primary network"
+    )
+    raw_detected_category: str = Field(
+        ..., description="OS/heuristic classification ignoring user labels"
+    )
+    user_label: str | None = None
+    detection_source: DetectionSource
+    detection_confidence: DetectionConfidence
+    vpn_status: VpnStatusSummary
+    interfaces_summary: InterfacesCountSummary
+    interfaces: list[NetworkInterfaceItem] = Field(default_factory=list)
+    active_profiles: list[NetworkEnvironmentProfile] = Field(default_factory=list)
+    change_detection: NetworkChangeSummary
+    supported_network_types: list[str] = Field(
+        default_factory=lambda: list(SUPPORTED_NETWORK_TYPES)
+    )
+    allowed_user_labels: list[str] = Field(
+        default_factory=lambda: list(ALLOWED_USER_LABELS)
+    )
+    accuracy_notice: str = Field(
+        default=(
+            "Classifications distinguish OS-detected facts, technical inferences, and "
+            "user-provided labels. An SSID alone never proves organizational ownership, "
+            "and local interface telemetry does not imply full visibility into remote networks."
+        )
+    )
+    last_updated: str
+
+
+class NetworkProfilesListResponse(BaseModel):
+    count: int = Field(..., ge=0)
+    profiles: list[NetworkEnvironmentProfile] = Field(default_factory=list)
+    allowed_user_labels: list[str] = Field(
+        default_factory=lambda: list(ALLOWED_USER_LABELS)
+    )
+    timestamp: str
+
+
+class NetworkProfileLabelRequest(BaseModel):
+    network_id: str = Field(..., min_length=1, max_length=128)
+    label: str | None = Field(
+        default=None,
+        description="One of Home, University, Office, Public, Corporate, or null/empty to clear",
+    )
+
+    @field_validator("network_id")
+    @classmethod
+    def validate_network_id(cls, value: str) -> str:
+        return _validate_safe_text(value, "Network ID", max_bytes=128)
+
+    @field_validator("label")
+    @classmethod
+    def validate_label(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if cleaned == "":
+            return None
+        if CONTROL_CHAR_PATTERN.search(cleaned):
+            raise ValueError("Label contains invalid control characters.")
+        normalized_map = {item.lower(): item for item in ALLOWED_USER_LABELS}
+        matched = normalized_map.get(cleaned.lower())
+        if matched is None:
+            allowed_str = ", ".join(ALLOWED_USER_LABELS)
+            raise ValueError(f"Unsupported network label '{cleaned}'. Allowed labels: {allowed_str}.")
+        return matched
+
+
+class NetworkProfileLabelResponse(BaseModel):
+    success: bool
+    message: str
+    profile: NetworkEnvironmentProfile
     timestamp: str

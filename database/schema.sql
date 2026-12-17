@@ -30,3 +30,22 @@ CREATE TABLE IF NOT EXISTS network_switch_events (
     detected_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS network_profiles (
+    network_id TEXT PRIMARY KEY,
+    ssid TEXT,
+    interface_name TEXT NOT NULL,
+    connection_type TEXT NOT NULL,
+    detected_category TEXT NOT NULL,
+    user_label TEXT,
+    network_category TEXT NOT NULL,
+    gateway_address TEXT,
+    local_ip TEXT,
+    ipv6_address TEXT,
+    subnet_mask TEXT,
+    dns_servers_json TEXT NOT NULL DEFAULT '[]',
+    detection_source TEXT NOT NULL,
+    detection_confidence TEXT NOT NULL,
+    first_detected_at TEXT NOT NULL,
+    last_detected_at TEXT NOT NULL
+);
+

@@ -1,10 +1,11 @@
 # UniNet – Universal Network Intelligence & Security Monitoring Platform
 
-> **Lifecycle Stage:** Phase 01 – Network Connection Manager (Windows-first)
+> **Lifecycle Stage:** Phase 02 – Universal Network Detection (Windows-first)
 
 UniNet is a modular full-stack platform designed with a NOC/SOC dark interface for network intelligence and security monitoring.
 - **Phase 00:** Core architecture, NOC/SOC design system, SQLite bootstrap, health-check API, and test harness.
 - **Phase 01:** Windows-first **Network Connection Manager** for inspecting active IPv4/DNS/gateway routing, detecting Ethernet links and network switching events, scanning visible Wi-Fi networks, and connecting/disconnecting via open, saved Windows profile, or user-supplied WPA2/WPA3 passphrases.
+- **Phase 02:** **Universal Network Detection** classifying active and inactive host interfaces (Wi-Fi, Ethernet, VPN, Mobile Hotspot, Other private networks), tracking IPv4/IPv6/gateway/DNS telemetry, persisting SQLite `network_profiles`, and supporting explicit user environment labels (`Home`, `University`, `Office`, `Public`, `Corporate`) clearly separated from OS-detected facts.
 
 ---
 
@@ -98,7 +99,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
   - `GET /api/v1/network/wifi/networks` — Visible Wi-Fi SSIDs, signal, security, band, saved profile flags
   - `POST /api/v1/network/wifi/connect` — Connect to open, saved-profile, or password-protected Wi-Fi
   - `POST /api/v1/network/wifi/disconnect` — Disconnect active Wi-Fi interface
-  - `GET /api/v1/network/interfaces` — Ethernet & Wi-Fi adapter inventory
+  - `GET /api/v1/network/interfaces` — Shared Phase 01/02 active & inactive Ethernet, Wi-Fi, and VPN adapter inventory
+- **Universal Network Detection Endpoints (Phase 02):**
+  - `GET /api/v1/network/detection` — Universal classification, VPN status, active profiles, and change detection
+  - `GET /api/v1/network/profiles` — Observed network environment profiles persisted in SQLite
+  - `POST /api/v1/network/profiles/label` — Assign or clear manual environment labels (`Home`, `University`, `Office`, `Public`, `Corporate`)
 - **OpenAPI Docs:** `http://127.0.0.1:8000/docs`
 
 ### 2. Frontend Setup (React + Vite)

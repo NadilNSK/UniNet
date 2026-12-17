@@ -1,11 +1,12 @@
-# UniNet Architecture Overview (Phase 00 & Phase 01)
+# UniNet Architecture Overview (Phase 00 – Phase 02)
 
 ## Scope Boundary
 
 - **Phase 00 – Project Initialization:** Established the modular full-stack architecture (`frontend`, `backend`, `database`, `tests`, `documentation`), NOC/SOC design tokens, health-check telemetry, and test suites.
-- **Phase 01 – Network Connection Manager (Windows-first):** Adds dedicated OS networking business logic (`backend/app/services/network_manager.py`), modular `/api/v1/network/*` endpoints (`backend/app/api/network_routes.py`), non-sensitive SQLite `network_switch_events` persistence, and the React `NetworkManager` console view.
+- **Phase 01 – Network Connection Manager (Windows-first):** Added dedicated OS networking business logic (`backend/app/services/network_manager.py`), modular `/api/v1/network/*` endpoints (`backend/app/api/network_routes.py`), non-sensitive SQLite `network_switch_events` persistence, and the React `NetworkManager` console view.
+- **Phase 02 – Universal Network Detection:** Extends `WindowsNetworkManagerService` and `/api/v1/network/interfaces` with IPv4/IPv6 multi-interface detection, VPN and mobile hotspot classification, persistent SQLite `network_profiles`, manual user environment labelling (`Home`, `University`, `Office`, `Public`, `Corporate`) strictly distinguished from OS-detected facts, granular IP/gateway/VPN change detection, and the React `UniversalNetworkOverview` console view.
 
-Future phases (Phase 02+ topology scanning, device discovery, security threat monitoring, and alert correlation) remain intentionally uninitialized.
+Future phases (Phase 03+ device discovery, security threat monitoring, and alert correlation) remain intentionally uninitialized.
 
 ## Directory Responsibilities
 
