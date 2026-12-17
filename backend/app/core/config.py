@@ -1,7 +1,7 @@
 """Application settings managed via Pydantic Settings."""
 
 from pathlib import Path
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -25,6 +25,21 @@ class Settings(BaseSettings):
     )
     db_path: str = Field(default=str(DEFAULT_DB_PATH), alias="UNINET_DB_PATH")
     schema_path: str = Field(default=str(DEFAULT_SCHEMA_PATH), alias="UNINET_SCHEMA_PATH")
+    dhcp_leases_file: str | None = Field(
+        default=None,
+        alias="UNINET_DHCP_LEASES_FILE",
+        description="Optional path to an authorized exported DHCP leases JSON or dnsmasq file",
+    )
+    dhcp_api_url: str | None = Field(
+        default=None,
+        alias="UNINET_DHCP_API_URL",
+        description="Optional explicitly configured documented router/DHCP JSON API URL",
+    )
+    dhcp_api_token: SecretStr | None = Field(
+        default=None,
+        alias="UNINET_DHCP_API_TOKEN",
+        description="Optional API bearer token for an explicitly configured DHCP API integration",
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -368,3 +368,84 @@ export async function fetchDiscoveryHistory(
 
   return response.json();
 }
+
+export async function fetchDeviceIntelligence(deviceId, signal) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/discovery/devices/${encodeURIComponent(deviceId)}/intelligence`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal,
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to load device intelligence details')
+    );
+  }
+
+  return response.json();
+}
+
+export async function resolveDeviceName(deviceId, { forceRefresh = true } = {}) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/discovery/devices/${encodeURIComponent(deviceId)}/resolve-name`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ force_refresh: Boolean(forceRefresh) }),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to resolve device hostname')
+    );
+  }
+
+  return response.json();
+}
+
+export async function saveCustomDeviceName(deviceId, customName) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/discovery/devices/${encodeURIComponent(deviceId)}/name`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ custom_name: customName }),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to save custom device name')
+    );
+  }
+
+  return response.json();
+}
+
+export async function clearCustomDeviceName(deviceId) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/discovery/devices/${encodeURIComponent(deviceId)}/name`,
+    {
+      method: 'DELETE',
+      headers: { Accept: 'application/json' },
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to clear custom device name')
+    );
+  }
+
+  return response.json();
+}

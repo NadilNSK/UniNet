@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  fetchDiscoveredDeviceDetail,
+  clearCustomDeviceName,
+  fetchDeviceIntelligence,
   fetchDiscoveredDevices,
   fetchDiscoveryHistory,
   fetchDiscoveryStatus,
+  resolveDeviceName,
+  saveCustomDeviceName,
   startDiscoveryScan,
 } from '../services/api';
 
@@ -13,6 +16,15 @@ const SOURCE_LABELS = {
   arp_cache: 'ARP TABLE',
   neighbor_cache: 'NEIGHBOR CACHE',
   icmp_probe: 'ICMP ECHO',
+};
+
+const NAME_SOURCE_STYLES = {
+  Manual: 'border-noc-green/50 bg-noc-green/15 text-noc-green',
+  'Reverse DNS': 'border-noc-blue/50 bg-noc-blue/15 text-noc-blue',
+  mDNS: 'border-noc-blue/40 bg-noc-blue/10 text-noc-white',
+  NetBIOS: 'border-noc-muted/40 bg-noc-card text-noc-white',
+  LLMNR: 'border-noc-muted/35 bg-noc-bg text-noc-muted',
+  DHCP: 'border-noc-green/40 bg-noc-green/10 text-noc-white',
 };
 
 const STATUS_STYLES = {
@@ -50,6 +62,21 @@ function DiscoverySourceBadge({ source }) {
   );
 }
 
+function NameSourceBadge({ source }) {
+  if (!source) return null;
+  const cls =
+    NAME_SOURCE_STYLES[source] ||
+    'border-noc-muted/30 bg-noc-bg text-noc-muted';
+  return (
+    <span
+      data-testid={`name-source-badge-${source}`}
+      className={`inline-flex items-center font-mono text-[10px] px-2 py-0.5 rounded border ${cls}`}
+    >
+      {source}
+    </span>
+  );
+}
+
 export default function DeviceDiscovery() {
   const [statusData, setStatusData] = useState(null);
   const [devices, setDevices] = useState([]);
@@ -66,14 +93,33 @@ export default function DeviceDiscovery() {
   const [scanStageText, setScanStageText] = useState('');
   const [confirmedAuthorization, setConfirmedAuthorization] = useState(false);
 
-  // Client/API filter controls
+  // Filter & search controls
   const [statusFilter, setStatusFilter] = useState('all');
   const [roleFilter, setRoleFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Selected device detail modal/drawer
+  // Phase 04 Device Intelligence actions state
+  const [resolvingDeviceId, setResolvingDeviceId] = useState(null);
+  const [editingDeviceId, setEditingDeviceId] = useState(null);
+  const [customNameDraft, setCustomNameDraft] = useState('');
+  const [savingNameDeviceId, setSavingNameDeviceId] = useState(null);
+
+  // Selected device intelligence detail panel
   const [selectedDevice, setSelectedDevice] = useState(null);
+  const [selectedIntelligence, setSelectedIntelligence] = useState(null);
   const [feedback, setFeedback] = useState(null);
+
+  const replaceDeviceInState = useCallback((updatedDevice) => {
+    if (!updatedDevice?.device_id) return;
+    setDevices((prev) =>
+      prev.map((d) =>
+        d.device_id === updatedDevice.device_id ? updatedDevice : d
+      )
+    );
+    setSelectedDevice((prev) =>
+      prev?.device_id === updatedDevice.device_id ? updatedDevice : prev
+    );
+  }, []);
 
   const loadWorkspace = useCallback(async (signal) => {
     try {
@@ -124,7 +170,7 @@ export default function DeviceDiscovery() {
     setIsScanning(true);
     setFeedback(null);
     setScanStageText(
-      'Inspecting Windows ARP table, neighbor cache, and bounded local ICMP availability...'
+      'Inspecting Windows ARP/neighbor caches, bounded ICMP probes, and multi-source name resolution...'
     );
 
     try {
@@ -167,13 +213,117 @@ export default function DeviceDiscovery() {
 
   const handleInspectDevice = async (deviceId) => {
     try {
-      const detail = await fetchDiscoveredDeviceDetail(deviceId);
-      setSelectedDevice(detail.device);
+      const intel = await fetchDeviceIntelligence(deviceId);
+      setSelectedDevice(intel.device || null);
+      setSelectedIntelligence(intel);
     } catch (error) {
       setFeedback({
         type: 'error',
-        message: error?.message || 'Unable to load device record details.',
+        message: error?.message || 'Unable to load device intelligence details.',
       });
+    }
+  };
+
+  const handleResolveName = async (deviceId) => {
+    setResolvingDeviceId(deviceId);
+    setFeedback(null);
+    try {
+      const intel = await resolveDeviceName(deviceId, { forceRefresh: true });
+      if (intel?.device) {
+        replaceDeviceInState(intel.device);
+      }
+      if (selectedDevice?.device_id === deviceId || !selectedDevice) {
+        setSelectedDevice(intel.device);
+        setSelectedIntelligence(intel);
+      }
+      const detHost = intel?.detected_hostname;
+      const detSrc = intel?.hostname_source;
+      setFeedback({
+        type: 'success',
+        message: detHost
+          ? `Resolved hostname '${detHost}' via ${detSrc} for ${intel.device?.ip_address}.`
+          : `Completed multi-source lookup for ${intel.device?.ip_address}; no automatic hostname responded.`,
+      });
+    } catch (error) {
+      setFeedback({
+        type: 'error',
+        message: error?.message || 'Multi-source name resolution failed.',
+      });
+    } finally {
+      setResolvingDeviceId(null);
+    }
+  };
+
+  const openEditName = (dev) => {
+    setEditingDeviceId(dev.device_id);
+    setCustomNameDraft(dev.custom_device_name || '');
+  };
+
+  const cancelEditName = () => {
+    setEditingDeviceId(null);
+    setCustomNameDraft('');
+  };
+
+  const handleSaveCustomName = async (event, deviceId) => {
+    event.preventDefault();
+    const trimmed = customNameDraft.trim();
+    if (!trimmed) {
+      setFeedback({
+        type: 'error',
+        message: 'Custom device name cannot be empty.',
+      });
+      return;
+    }
+
+    setSavingNameDeviceId(deviceId);
+    setFeedback(null);
+    try {
+      const res = await saveCustomDeviceName(deviceId, trimmed);
+      replaceDeviceInState(res.device);
+      if (selectedDevice?.device_id === deviceId) {
+        const refreshedIntel = await fetchDeviceIntelligence(deviceId);
+        setSelectedIntelligence(refreshedIntel);
+      }
+      setEditingDeviceId(null);
+      setCustomNameDraft('');
+      setFeedback({
+        type: 'success',
+        message: res.message,
+      });
+    } catch (error) {
+      setFeedback({
+        type: 'error',
+        message: error?.message || 'Failed to save custom device name.',
+      });
+    } finally {
+      setSavingNameDeviceId(null);
+    }
+  };
+
+  const handleClearCustomName = async (deviceId) => {
+    setSavingNameDeviceId(deviceId);
+    setFeedback(null);
+    try {
+      const res = await clearCustomDeviceName(deviceId);
+      replaceDeviceInState(res.device);
+      if (selectedDevice?.device_id === deviceId) {
+        const refreshedIntel = await fetchDeviceIntelligence(deviceId);
+        setSelectedIntelligence(refreshedIntel);
+      }
+      if (editingDeviceId === deviceId) {
+        cancelEditName();
+      }
+      setFeedback({
+        type: 'success',
+        message: res.message,
+      });
+    } catch (error) {
+      setFeedback({
+        type: 'error',
+        message: error?.message || 'Failed to clear custom device name.',
+      });
+    } finally {
+      setSavingNameDeviceId(null);
     }
   };
 
@@ -192,10 +342,17 @@ export default function DeviceDiscovery() {
         const q = searchQuery.trim().toLowerCase();
         const matchIp = dev.ip_address?.toLowerCase().includes(q);
         const matchMac = dev.mac_address?.toLowerCase().includes(q);
-        const matchHost = dev.hostname?.toLowerCase().includes(q);
+        const matchHost =
+          dev.hostname?.toLowerCase().includes(q) ||
+          dev.detected_hostname?.toLowerCase().includes(q) ||
+          dev.custom_device_name?.toLowerCase().includes(q) ||
+          dev.display_name?.toLowerCase().includes(q);
         const matchSrc =
           dev.discovery_source?.toLowerCase().includes(q) ||
-          (dev.discovery_sources || []).some((s) => s.toLowerCase().includes(q));
+          (dev.discovery_sources || []).some((s) => s.toLowerCase().includes(q)) ||
+          (dev.available_name_sources || []).some((ns) =>
+            ns.toLowerCase().includes(q)
+          );
         if (!matchIp && !matchMac && !matchHost && !matchSrc) {
           return false;
         }
@@ -215,14 +372,14 @@ export default function DeviceDiscovery() {
         <div>
           <div className="flex items-center gap-3">
             <h2 className="font-display text-2xl font-bold uppercase tracking-wider text-noc-white">
-              Local Network Device Discovery
+              Device Discovery &amp; Intelligence
             </h2>
             <span className="font-mono text-[11px] uppercase px-2 py-0.5 rounded bg-noc-card border border-noc-blue/30 text-noc-blue">
-              Phase 03 // Bounded LAN Inventory
+              Phase 03–04 // Multi-Source Naming
             </span>
           </div>
           <p className="text-xs text-noc-muted mt-0.5">
-            Passive ARP/neighbor cache inspection, bounded local subnet ICMP checks, and persistent SQLite asset tracking.
+            Bounded local subnet asset discovery with Reverse DNS, mDNS, NetBIOS, LLMNR, authorized DHCP, and persistent manual naming.
           </p>
         </div>
 
@@ -260,7 +417,7 @@ export default function DeviceDiscovery() {
                 feedback.type === 'success' ? 'text-noc-green' : 'text-noc-red'
               }`}
             >
-              {feedback.type === 'success' ? '[DISCOVERY COMPLETE]' : '[ALERT]'}
+              {feedback.type === 'success' ? '[UPDATED]' : '[ALERT]'}
             </span>
             {feedback.message}
           </p>
@@ -432,7 +589,6 @@ export default function DeviceDiscovery() {
           </p>
         )}
 
-        {/* Scan Progress Indicator */}
         {isScanning && (
           <div
             data-testid="scan-progress-indicator"
@@ -460,7 +616,6 @@ export default function DeviceDiscovery() {
       {/* Summary Counts, Search, & Filter Toolbar */}
       <section className="bg-noc-card/90 border border-noc-muted/20 rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          {/* Status Summary Counters */}
           <div
             data-testid="summary-counts"
             className="flex flex-wrap items-center gap-2 font-mono text-xs"
@@ -527,14 +682,13 @@ export default function DeviceDiscovery() {
             </button>
           </div>
 
-          {/* Search Input */}
           <div className="w-full sm:w-72">
             <input
               type="search"
               data-testid="device-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter IP, MAC, hostname, source..."
+              placeholder="Filter IP, MAC, name, source..."
               className="w-full px-3 py-1.5 rounded bg-noc-bg border border-noc-muted/30 focus:border-noc-blue focus:outline-none font-mono text-xs text-noc-white"
             />
           </div>
@@ -553,157 +707,400 @@ export default function DeviceDiscovery() {
               <thead>
                 <tr className="border-b border-noc-muted/20 font-display text-xs uppercase tracking-wider text-noc-muted">
                   <th className="py-2.5 px-3">Role / IPv4</th>
+                  <th className="py-2.5 px-3">Device Name &amp; Source</th>
+                  <th className="py-2.5 px-3">Detected Hostname</th>
                   <th className="py-2.5 px-3">MAC Address</th>
-                  <th className="py-2.5 px-3">Hostname</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3">Discovery Sources</th>
-                  <th className="py-2.5 px-3">First Seen / Last Seen</th>
-                  <th className="py-2.5 px-3 text-right">Details</th>
+                  <th className="py-2.5 px-3">First / Last Seen</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-noc-muted/15 text-xs">
-                {filteredDevices.map((dev) => (
-                  <tr
-                    key={dev.device_id}
-                    data-testid={`device-row-${dev.ip_address}`}
-                    className={`hover:bg-noc-dark/70 transition-colors ${
-                      dev.is_gateway ? 'bg-noc-blue/5' : ''
-                    }`}
-                  >
-                    <td className="py-3 px-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono font-semibold text-noc-white">
-                          {dev.ip_address}
-                        </span>
-                        {dev.is_gateway && (
-                          <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-noc-blue/20 border border-noc-blue/50 text-noc-blue">
-                            GATEWAY
-                          </span>
-                        )}
-                        {dev.is_local_host && (
-                          <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-noc-green/15 border border-noc-green/40 text-noc-green">
-                            THIS HOST
-                          </span>
-                        )}
-                      </div>
-                      {dev.previous_ip && (
-                        <span className="block font-mono text-[10px] text-noc-muted mt-0.5">
-                          Prev IP: {dev.previous_ip}
-                        </span>
-                      )}
-                    </td>
+                {filteredDevices.map((dev) => {
+                  const detectedHost = dev.detected_hostname ?? dev.hostname ?? null;
+                  const customName = dev.custom_device_name ?? null;
+                  const displayName =
+                    dev.display_name ?? customName ?? detectedHost ?? null;
+                  const effectiveSource =
+                    dev.effective_name_source ??
+                    (customName
+                      ? 'Manual'
+                      : dev.hostname_source || (detectedHost ? 'Reverse DNS' : null));
+                  const isEditingThis = editingDeviceId === dev.device_id;
+                  const isResolvingThis = resolvingDeviceId === dev.device_id;
+                  const isSavingThis = savingNameDeviceId === dev.device_id;
 
-                    <td className="py-3 px-3">
-                      {dev.mac_address ? (
-                        <div>
-                          <span className="font-mono text-noc-white">
-                            {dev.mac_address}
+                  return (
+                    <tr
+                      key={dev.device_id}
+                      data-testid={`device-row-${dev.ip_address}`}
+                      className={`hover:bg-noc-dark/70 transition-colors ${
+                        dev.is_gateway ? 'bg-noc-blue/5' : ''
+                      }`}
+                    >
+                      {/* Role / IPv4 */}
+                      <td className="py-3 px-3 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-noc-white">
+                            {dev.ip_address}
                           </span>
-                          {dev.is_randomized_mac && (
-                            <span className="block font-mono text-[10px] text-noc-blue mt-0.5">
-                              LOCAL / RANDOMIZED (INFERRED)
+                          {dev.is_gateway && (
+                            <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-noc-blue/20 border border-noc-blue/50 text-noc-blue">
+                              GATEWAY
+                            </span>
+                          )}
+                          {dev.is_local_host && (
+                            <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-noc-green/15 border border-noc-green/40 text-noc-green">
+                              THIS HOST
                             </span>
                           )}
                         </div>
-                      ) : (
-                        <span className="font-mono italic text-noc-muted">
-                          Unavailable
-                        </span>
-                      )}
-                    </td>
+                        {dev.previous_ip && (
+                          <span className="block font-mono text-[10px] text-noc-muted mt-0.5">
+                            Prev IP: {dev.previous_ip}
+                          </span>
+                        )}
+                      </td>
 
-                    <td className="py-3 px-3">
-                      {dev.hostname ? (
-                        <span className="font-mono text-noc-white">{dev.hostname}</span>
-                      ) : (
-                        <span className="font-mono italic text-noc-muted">
-                          Unavailable
-                        </span>
-                      )}
-                    </td>
+                      {/* Device Name (Manual priority over Detected) & Inline Editor */}
+                      <td className="py-3 px-3 align-top min-w-[200px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {displayName ? (
+                            <span className="font-sans font-semibold text-noc-white">
+                              {displayName}
+                            </span>
+                          ) : (
+                            <span className="font-mono italic text-noc-muted">
+                              Unnamed Device
+                            </span>
+                          )}
+                          {effectiveSource && (
+                            <NameSourceBadge source={effectiveSource} />
+                          )}
+                        </div>
 
-                    <td className="py-3 px-3">
-                      <StatusBadge status={dev.status} />
-                    </td>
+                        {customName && (
+                          <div className="font-mono text-[10px] text-noc-green mt-0.5">
+                            Custom Name: {customName}
+                          </div>
+                        )}
 
-                    <td className="py-3 px-3">
-                      <div className="flex flex-wrap gap-1">
-                        {(dev.discovery_sources?.length
-                          ? dev.discovery_sources
-                          : [dev.discovery_source]
-                        ).map((src) => (
-                          <DiscoverySourceBadge key={src} source={src} />
-                        ))}
-                      </div>
-                    </td>
+                        {isEditingThis && (
+                          <form
+                            onSubmit={(e) => handleSaveCustomName(e, dev.device_id)}
+                            className="mt-2 flex flex-wrap items-center gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              data-testid={`custom-name-input-${dev.device_id}`}
+                              value={customNameDraft}
+                              onChange={(e) => setCustomNameDraft(e.target.value)}
+                              placeholder="Enter custom device name"
+                              maxLength={64}
+                              className="px-2 py-1 rounded bg-noc-bg border border-noc-blue/50 focus:outline-none font-sans text-xs text-noc-white w-40"
+                            />
+                            <button
+                              type="submit"
+                              data-testid={`save-name-btn-${dev.device_id}`}
+                              disabled={isSavingThis}
+                              className="px-2 py-1 rounded bg-noc-green/20 border border-noc-green/50 font-mono text-[10px] text-noc-green cursor-pointer"
+                            >
+                              SAVE
+                            </button>
+                            <button
+                              type="button"
+                              onClick={cancelEditName}
+                              className="px-2 py-1 rounded bg-noc-bg border border-noc-muted/30 font-mono text-[10px] text-noc-muted cursor-pointer"
+                            >
+                              CANCEL
+                            </button>
+                          </form>
+                        )}
+                      </td>
 
-                    <td className="py-3 px-3 font-mono text-[11px] text-noc-muted">
-                      <div>First: {dev.first_seen_at}</div>
-                      <div className="text-noc-white">Last: {dev.last_seen_at}</div>
-                    </td>
+                      {/* Detected Hostname (Always kept separate from Custom Name) */}
+                      <td className="py-3 px-3 align-top">
+                        {detectedHost ? (
+                          <div className="space-y-0.5">
+                            <span className="font-mono text-noc-white block">
+                              {detectedHost}
+                            </span>
+                            {dev.hostname_source && (
+                              <span className="font-mono text-[10px] text-noc-muted block">
+                                via {dev.hostname_source}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="font-mono italic text-noc-muted">
+                            Unavailable
+                          </span>
+                        )}
+                      </td>
 
-                    <td className="py-3 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleInspectDevice(dev.device_id)}
-                        className="px-2.5 py-1 rounded bg-noc-dark hover:bg-noc-bg border border-noc-muted/30 font-mono text-[11px] text-noc-blue cursor-pointer"
-                      >
-                        INSPECT
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      {/* MAC Address */}
+                      <td className="py-3 px-3 align-top">
+                        {dev.mac_address ? (
+                          <div>
+                            <span className="font-mono text-noc-white">
+                              {dev.mac_address}
+                            </span>
+                            {dev.is_randomized_mac && (
+                              <span className="block font-mono text-[10px] text-noc-blue mt-0.5">
+                                LOCAL / RANDOMIZED (INFERRED)
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="font-mono italic text-noc-muted">
+                            Unavailable
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Status */}
+                      <td className="py-3 px-3 align-top">
+                        <StatusBadge status={dev.status} />
+                      </td>
+
+                      {/* Discovery Sources */}
+                      <td className="py-3 px-3 align-top">
+                        <div className="flex flex-wrap gap-1">
+                          {(dev.discovery_sources?.length
+                            ? dev.discovery_sources
+                            : [dev.discovery_source]
+                          ).map((src) => (
+                            <DiscoverySourceBadge key={src} source={src} />
+                          ))}
+                        </div>
+                      </td>
+
+                      {/* Timestamps */}
+                      <td className="py-3 px-3 align-top font-mono text-[11px] text-noc-muted">
+                        <div>First: {dev.first_seen_at}</div>
+                        <div className="text-noc-white">Last: {dev.last_seen_at}</div>
+                      </td>
+
+                      {/* Actions (INSPECT kept first for Phase 03 test compatibility) */}
+                      <td className="py-3 px-3 align-top text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleInspectDevice(dev.device_id)}
+                            className="px-2.5 py-1 rounded bg-noc-dark hover:bg-noc-bg border border-noc-muted/30 font-mono text-[11px] text-noc-blue cursor-pointer"
+                          >
+                            INSPECT
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`resolve-name-btn-${dev.device_id}`}
+                            onClick={() => handleResolveName(dev.device_id)}
+                            disabled={isResolvingThis}
+                            className="px-2.5 py-1 rounded bg-noc-dark hover:bg-noc-bg border border-noc-blue/40 font-mono text-[11px] text-noc-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {isResolvingThis ? 'RESOLVING...' : 'RESOLVE NAME'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`edit-name-btn-${dev.device_id}`}
+                            onClick={() => openEditName(dev)}
+                            className="px-2.5 py-1 rounded bg-noc-dark hover:bg-noc-bg border border-noc-green/40 font-mono text-[11px] text-noc-green cursor-pointer"
+                          >
+                            {customName ? 'EDIT NAME' : 'NAME'}
+                          </button>
+                          {customName && (
+                            <button
+                              type="button"
+                              data-testid={`clear-name-btn-${dev.device_id}`}
+                              onClick={() => handleClearCustomName(dev.device_id)}
+                              disabled={isSavingThis}
+                              className="px-2 py-1 rounded bg-noc-red/10 hover:bg-noc-red/20 border border-noc-red/40 font-mono text-[11px] text-noc-red cursor-pointer"
+                            >
+                              CLEAR
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
         </div>
       </section>
 
-      {/* Selected Device Detail Panel */}
+      {/* Device Intelligence Detail Panel */}
       {selectedDevice && (
         <section
           data-testid="device-detail-panel"
-          className="bg-noc-dark border border-noc-blue/40 rounded-lg p-5 space-y-3"
+          className="bg-noc-dark border border-noc-blue/40 rounded-lg p-5 space-y-4"
         >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-noc-card">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-noc-card">
             <div>
-              <h3 className="font-display text-base font-bold uppercase tracking-wider text-noc-white">
-                Device Record Details — {selectedDevice.ip_address}
-              </h3>
-              <p className="font-mono text-[11px] text-noc-muted">
-                Record ID: {selectedDevice.device_id} • Interface:{' '}
-                {selectedDevice.interface_name}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="font-display text-base font-bold uppercase tracking-wider text-noc-white">
+                  Device Intelligence —{' '}
+                  {selectedDevice.display_name || selectedDevice.ip_address}
+                </h3>
+                {selectedDevice.effective_name_source && (
+                  <NameSourceBadge source={selectedDevice.effective_name_source} />
+                )}
+              </div>
+              <p className="font-mono text-[11px] text-noc-muted mt-0.5">
+                Record ID: {selectedDevice.device_id} • IPv4: {selectedDevice.ip_address}{' '}
+                • Interface: {selectedDevice.interface_name}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedDevice(null)}
-              className="font-mono text-xs text-noc-muted hover:text-noc-white cursor-pointer"
-            >
-              CLOSE
-            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleResolveName(selectedDevice.device_id)}
+                disabled={resolvingDeviceId === selectedDevice.device_id}
+                className="px-3 py-1.5 rounded bg-noc-card hover:bg-noc-bg border border-noc-blue/40 font-mono text-xs text-noc-blue disabled:opacity-50 cursor-pointer"
+              >
+                {resolvingDeviceId === selectedDevice.device_id
+                  ? 'RESOLVING...'
+                  : 'RE-RUN NAME RESOLUTION'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDevice(null);
+                  setSelectedIntelligence(null);
+                }}
+                className="font-mono text-xs text-noc-muted hover:text-noc-white px-2 py-1 cursor-pointer"
+              >
+                CLOSE
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs">
+          {/* Primary Intelligence Attributes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono text-xs bg-noc-bg/60 border border-noc-card rounded p-3.5">
             <div>
-              <span className="text-noc-muted block">MAC Origin:</span>
+              <span className="text-noc-muted block text-[11px]">Custom Name (Manual):</span>
+              <span className="text-noc-white">
+                {selectedDevice.custom_device_name || 'Not Set'}
+              </span>
+            </div>
+            <div>
+              <span className="text-noc-muted block text-[11px]">Detected Hostname:</span>
+              <span className="text-noc-white">
+                {selectedDevice.detected_hostname ||
+                  selectedDevice.hostname ||
+                  'Unavailable'}
+              </span>
+            </div>
+            <div>
+              <span className="text-noc-muted block text-[11px]">
+                Hostname Source &amp; Confidence:
+              </span>
+              <span className="text-noc-white">
+                {selectedDevice.hostname_source || 'None'} (
+                {selectedDevice.hostname_confidence || 'none'})
+              </span>
+            </div>
+            <div>
+              <span className="text-noc-muted block text-[11px]">
+                Last Name Resolution:
+              </span>
+              <span className="text-noc-white">
+                {selectedDevice.last_hostname_resolution_at || 'Not yet probed'}
+              </span>
+            </div>
+            <div>
+              <span className="text-noc-muted block text-[11px]">MAC Origin:</span>
               <span className="text-noc-white uppercase">
                 {selectedDevice.mac_origin} ({selectedDevice.mac_address || 'Unavailable'})
               </span>
             </div>
             <div>
-              <span className="text-noc-muted block">Hostname Origin:</span>
-              <span className="text-noc-white uppercase">
-                {selectedDevice.hostname_origin} ({selectedDevice.hostname || 'Unavailable'})
+              <span className="text-noc-muted block text-[11px]">
+                Available Name Sources:
               </span>
+              <div className="flex flex-wrap gap-1 mt-1">
+                {selectedDevice.available_name_sources?.length > 0 ? (
+                  selectedDevice.available_name_sources.map((src) => (
+                    <NameSourceBadge key={src} source={src} />
+                  ))
+                ) : (
+                  <span className="text-noc-muted italic">None</span>
+                )}
+              </div>
             </div>
-            <div>
-              <span className="text-noc-muted block">Last Availability Check:</span>
-              <span className="text-noc-white">
-                {selectedDevice.last_availability_check_at || 'Unavailable'}
+            <div className="sm:col-span-2">
+              <span className="text-noc-muted block text-[11px]">
+                Authorized DHCP Integration:
+              </span>
+              <span className="text-noc-white text-[11px]">
+                {selectedIntelligence?.dhcp_integration?.detail ||
+                  'Unconfigured (router credentials are never guessed or scraped)'}
               </span>
             </div>
           </div>
+
+          {/* Multi-Source Name Candidates (when multiple sources return names) */}
+          {selectedIntelligence?.name_candidates?.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-display text-xs uppercase tracking-wider text-noc-muted">
+                Observed Name Candidates by Source
+              </h4>
+              <div className="flex flex-wrap gap-2">
+                {selectedIntelligence.name_candidates.map((cand) => (
+                  <div
+                    key={`${cand.source}-${cand.hostname}`}
+                    className="px-3 py-1.5 rounded bg-noc-card/80 border border-noc-muted/25 font-mono text-xs flex items-center gap-2"
+                  >
+                    <NameSourceBadge source={cand.source} />
+                    <span className="text-noc-white">{cand.hostname}</span>
+                    <span className="text-[10px] text-noc-muted uppercase">
+                      ({cand.confidence})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Per-Method Resolution Attempts Audit */}
+          {selectedIntelligence?.resolution_attempts?.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="font-display text-xs uppercase tracking-wider text-noc-muted">
+                Multi-Source Resolution Audit (Priority Order)
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-2.5">
+                {selectedIntelligence.resolution_attempts.map((att) => (
+                  <div
+                    key={att.source}
+                    className="bg-noc-card/60 border border-noc-muted/20 rounded p-2.5 font-mono text-[11px] space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <NameSourceBadge source={att.source} />
+                      <span
+                        className={`uppercase text-[10px] ${
+                          att.status === 'resolved'
+                            ? 'text-noc-green'
+                            : 'text-noc-muted'
+                        }`}
+                      >
+                        {att.status}
+                      </span>
+                    </div>
+                    <div className="text-noc-white truncate">
+                      {att.hostname || 'No hostname'}
+                    </div>
+                    <div className="text-[10px] text-noc-muted">
+                      {att.duration_ms} ms
+                      {att.detail ? ` • ${att.detail}` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {selectedDevice.accuracy_notes?.length > 0 && (
             <ul className="text-xs text-noc-muted space-y-1 pt-2 border-t border-noc-card">

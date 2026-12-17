@@ -1,12 +1,13 @@
 # UniNet – Universal Network Intelligence & Security Monitoring Platform
 
-> **Lifecycle Stage:** Phase 03 – Network Discovery (Windows-first)
+> **Lifecycle Stage:** Phase 04 – Device Intelligence & Multi-Source Name Resolution (Windows-first)
 
 UniNet is a modular full-stack platform designed with a NOC/SOC dark interface for network intelligence and security monitoring.
 - **Phase 00:** Core architecture, NOC/SOC design system, SQLite bootstrap, health-check API, and test harness.
 - **Phase 01:** Windows-first **Network Connection Manager** for inspecting active IPv4/DNS/gateway routing, detecting Ethernet links and network switching events, scanning visible Wi-Fi networks, and connecting/disconnecting via open, saved Windows profile, or user-supplied WPA2/WPA3 passphrases.
 - **Phase 02:** **Universal Network Detection** classifying active and inactive host interfaces (Wi-Fi, Ethernet, VPN, Mobile Hotspot, Other private networks), tracking IPv4/IPv6/gateway/DNS telemetry, persisting SQLite `network_profiles`, and supporting explicit user environment labels (`Home`, `University`, `Office`, `Public`, `Corporate`) clearly separated from OS-detected facts.
 - **Phase 03:** **Network Discovery** performing user-confirmed, bounded local RFC1918 subnet discovery via Windows ARP/neighbor caches, conservative ICMP checks, and reverse DNS with persistent non-merging SQLite device inventory and scan history.
+- **Phase 04:** **Device Intelligence** adding a dedicated Multi-Source Device Name Resolution Engine (Reverse DNS, RFC 6762 mDNS PTR, RFC 1002 NetBIOS Node Status, client RFC 4795 LLMNR PTR, authorized DHCP lease integration, and persistent Manual Device Naming).
 
 ---
 
@@ -111,6 +112,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
   - `GET /api/v1/discovery/devices` — Persistent device inventory with search and status/role filtering
   - `GET /api/v1/discovery/devices/{device_id}` — Single device telemetry and accuracy notes
   - `GET /api/v1/discovery/history` — Historical discovery scan records
+- **Device Intelligence Endpoints (Phase 04):**
+  - `GET /api/v1/discovery/devices/{device_id}/intelligence` — Multi-source name attribution, candidate names, resolution attempt audit, and DHCP integration status
+  - `POST /api/v1/discovery/devices/{device_id}/resolve-name` — Bounded on-demand multi-source local name resolution
+  - `PATCH /api/v1/discovery/devices/{device_id}/name` — Create or edit a persistent manual custom device name
+  - `DELETE /api/v1/discovery/devices/{device_id}/name` — Clear custom device name without altering detected hostnames
 - **OpenAPI Docs:** `http://127.0.0.1:8000/docs`
 
 ### 2. Frontend Setup (React + Vite)

@@ -1,22 +1,50 @@
-"""Pydantic v2 schemas for Phase 03 – Network Discovery.
+"""Pydantic v2 schemas for Phase 03 (Network Discovery) & Phase 04 (Device Intelligence).
 
 Enforces conservative scan bounds, explicit user authorization confirmation,
-and transparent separation of discovered, inferred, and unavailable values.
+multi-source hostname attribution, manual device naming separation, and
+transparent separation of discovered, inferred, and unavailable values.
 """
 
+import re
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
 
 DeviceStatusLiteral = Literal["online", "offline", "unknown"]
 DataOriginLiteral = Literal["discovered", "inferred", "unavailable"]
 ScanStatusLiteral = Literal["running", "completed", "timed_out", "failed"]
 
+AutoNameSourceLiteral = Literal["Reverse DNS", "mDNS", "NetBIOS", "LLMNR", "DHCP"]
+NameSourceLiteral = Literal[
+    "Reverse DNS", "mDNS", "NetBIOS", "LLMNR", "DHCP", "Manual"
+]
+HostnameConfidenceLiteral = Literal["high", "medium", "low", "none"]
+ResolutionAttemptStatusLiteral = Literal[
+    "resolved", "not_found", "timeout", "unavailable", "error"
+]
+
+NAME_RESOLUTION_PRIORITY: tuple[AutoNameSourceLiteral, ...] = (
+    "Reverse DNS",
+    "mDNS",
+    "NetBIOS",
+    "LLMNR",
+    "DHCP",
+)
+
 VISIBILITY_AND_ACCURACY_NOTICE = (
     "Discovery is strictly bounded to the currently connected local IPv4 subnet using "
-    "passive OS ARP/neighbor caches, bounded ICMP availability checks, and reverse DNS. "
-    "VLAN segmentation, Wi-Fi client isolation, and host firewalls can hide active devices; "
-    "UniNet never claims complete network visibility, and MAC addresses or hostnames "
-    "do not establish a person's identity."
+    "passive OS ARP/neighbor caches, bounded ICMP availability checks, and multi-source "
+    "local name resolution. VLAN segmentation, Wi-Fi client isolation, and host firewalls "
+    "can hide active devices or block multicast/NetBIOS queries; UniNet never claims "
+    "complete network visibility, and MAC addresses or hostnames do not establish a person's identity."
+)
+
+DEVICE_INTELLIGENCE_PRIVACY_NOTICE = (
+    "Name resolution runs read-only local queries (Reverse DNS, mDNS PTR, NetBIOS Node Status, "
+    "client LLMNR PTR, and explicitly configured DHCP leases) without credential guessing, "
+    "spoofing, or broad service enumeration. Manual custom names take display priority and "
+    "never overwrite OS-detected hostnames. Hostnames do not prove human identity."
 )
 
 
@@ -59,6 +87,28 @@ class DeviceStatusCounts(BaseModel):
     unknown: int = Field(default=0, ge=0)
 
 
+class NameCandidateRecord(BaseModel):
+    source: AutoNameSourceLiteral
+    hostname: str
+    confidence: HostnameConfidenceLiteral
+
+
+class NameResolutionAttemptRecord(BaseModel):
+    source: AutoNameSourceLiteral
+    status: ResolutionAttemptStatusLiteral
+    hostname: str | None = None
+    confidence: HostnameConfidenceLiteral = "none"
+    duration_ms: int = Field(default=0, ge=0)
+    detail: str | None = None
+    attempted_at: str
+
+
+class DhcpIntegrationStatus(BaseModel):
+    configured: bool
+    mode: Literal["api", "leases_file", "unconfigured"]
+    detail: str
+
+
 class DiscoveredDeviceRecord(BaseModel):
     device_id: str
     network_profile_id: str
@@ -68,8 +118,19 @@ class DiscoveredDeviceRecord(BaseModel):
     mac_origin: DataOriginLiteral = "unavailable"
     is_randomized_mac: bool = False
     randomized_mac_origin: DataOriginLiteral = "unavailable"
+    # Phase 03 backward-compatible hostname fields
     hostname: str | None = None
     hostname_origin: DataOriginLiteral = "unavailable"
+    # Phase 04 Device Intelligence fields
+    display_name: str | None = None
+    effective_name_source: NameSourceLiteral | None = None
+    detected_hostname: str | None = None
+    hostname_source: AutoNameSourceLiteral | None = None
+    custom_device_name: str | None = None
+    hostname_confidence: HostnameConfidenceLiteral = "none"
+    last_hostname_resolution_at: str | None = None
+    available_name_sources: list[NameSourceLiteral] = Field(default_factory=list)
+    name_candidates: list[NameCandidateRecord] = Field(default_factory=list)
     interface_name: str
     is_gateway: bool = False
     is_local_host: bool = False
@@ -169,4 +230,59 @@ class DiscoveryDeviceDetailResponse(BaseModel):
 class DiscoveryHistoryResponse(BaseModel):
     count: int = Field(..., ge=0)
     scans: list[DiscoveryScanRecord] = Field(default_factory=list)
+    timestamp: str
+
+
+class DeviceResolveNameRequest(BaseModel):
+    force_refresh: bool = Field(
+        default=True,
+        description="When True, bypass cached resolution results and re-query local name sources",
+    )
+
+
+class DeviceCustomNameRequest(BaseModel):
+    custom_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="User-defined friendly device label (1-64 printable characters)",
+    )
+
+    @field_validator("custom_name")
+    @classmethod
+    def validate_custom_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Custom device name must not be empty.")
+        if CONTROL_CHAR_PATTERN.search(value):
+            raise ValueError("Custom device name contains invalid control characters.")
+        if len(cleaned) > 64:
+            raise ValueError("Custom device name must not exceed 64 characters.")
+        return cleaned
+
+
+class DeviceNameMutationResponse(BaseModel):
+    success: bool
+    message: str
+    device: DiscoveredDeviceRecord
+    timestamp: str
+
+
+class DeviceIntelligenceResponse(BaseModel):
+    device: DiscoveredDeviceRecord
+    display_name: str | None = None
+    effective_name_source: NameSourceLiteral | None = None
+    detected_hostname: str | None = None
+    hostname_source: AutoNameSourceLiteral | None = None
+    custom_device_name: str | None = None
+    hostname_confidence: HostnameConfidenceLiteral = "none"
+    last_hostname_resolution_at: str | None = None
+    available_name_sources: list[NameSourceLiteral] = Field(default_factory=list)
+    name_candidates: list[NameCandidateRecord] = Field(default_factory=list)
+    resolution_attempts: list[NameResolutionAttemptRecord] = Field(default_factory=list)
+    resolution_priority: list[AutoNameSourceLiteral] = Field(
+        default_factory=lambda: list(NAME_RESOLUTION_PRIORITY)
+    )
+    dhcp_integration: DhcpIntegrationStatus
+    privacy_notice: str = DEVICE_INTELLIGENCE_PRIVACY_NOTICE
     timestamp: str

@@ -1,13 +1,18 @@
-"""Modular FastAPI routes for Phase 03 – Network Discovery.
+"""Modular FastAPI routes for Phase 03 (Network Discovery) & Phase 04 (Device Intelligence).
 
 Exposes local network scope status, user-confirmed bounded discovery scanning,
-persistent device inventory queries, single-device inspection, and scan history.
+persistent device inventory queries, single-device inspection, multi-source name
+resolution, manual custom device naming, and scan history.
 """
 
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.api.network_routes import get_network_service
 from app.schemas.discovery import (
+    DeviceCustomNameRequest,
+    DeviceIntelligenceResponse,
+    DeviceNameMutationResponse,
+    DeviceResolveNameRequest,
     DiscoveryDeviceDetailResponse,
     DiscoveryDevicesListResponse,
     DiscoveryHistoryResponse,
@@ -15,9 +20,10 @@ from app.schemas.discovery import (
     DiscoveryScanResponse,
     DiscoveryStatusResponse,
 )
+from app.services.device_intelligence import DeviceNameResolutionService
 from app.services.network_discovery import WindowsNetworkDiscoveryService
 
-router = APIRouter(prefix="/api/v1/discovery", tags=["Network Discovery"])
+router = APIRouter(prefix="/api/v1/discovery", tags=["Network Discovery & Device Intelligence"])
 
 
 def get_discovery_service(request: Request) -> WindowsNetworkDiscoveryService:
@@ -27,9 +33,20 @@ def get_discovery_service(request: Request) -> WindowsNetworkDiscoveryService:
         settings = getattr(request.app.state, "settings", None)
         db_path = settings.resolved_db_path if settings else None
         net_service = get_network_service(request)
+        dhcp_token = (
+            settings.dhcp_api_token.get_secret_value()
+            if (settings and settings.dhcp_api_token)
+            else None
+        )
+        name_service = DeviceNameResolutionService(
+            dhcp_leases_file=settings.dhcp_leases_file if settings else None,
+            dhcp_api_url=settings.dhcp_api_url if settings else None,
+            dhcp_api_token=dhcp_token,
+        )
         service = WindowsNetworkDiscoveryService(
             network_service=net_service,
             db_path=db_path,
+            name_resolution_service=name_service,
         )
         request.app.state.discovery_service = service
     return service
@@ -81,6 +98,63 @@ def get_discovered_device_detail(
 ) -> DiscoveryDeviceDetailResponse:
     """Retrieve full telemetry and epistemic notes for a single discovered device."""
     return service.get_device_detail(device_id)
+
+
+@router.get(
+    "/devices/{device_id}/intelligence",
+    response_model=DeviceIntelligenceResponse,
+)
+def get_device_intelligence(
+    device_id: str,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DeviceIntelligenceResponse:
+    """Retrieve multi-source name attribution, candidates, and attempt audit for a device."""
+    return service.get_device_intelligence(device_id)
+
+
+@router.post(
+    "/devices/{device_id}/resolve-name",
+    response_model=DeviceIntelligenceResponse,
+)
+def resolve_device_name(
+    device_id: str,
+    payload: DeviceResolveNameRequest | None = None,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DeviceIntelligenceResponse:
+    """Trigger bounded multi-source local name resolution for a single device."""
+    force_refresh = payload.force_refresh if payload is not None else True
+    return service.resolve_device_name_by_id(
+        device_id=device_id,
+        force_refresh=force_refresh,
+    )
+
+
+@router.patch(
+    "/devices/{device_id}/name",
+    response_model=DeviceNameMutationResponse,
+)
+def set_custom_device_name(
+    device_id: str,
+    payload: DeviceCustomNameRequest,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DeviceNameMutationResponse:
+    """Create or edit a user-defined custom name on a discovered device."""
+    return service.set_custom_device_name(
+        device_id=device_id,
+        custom_name=payload.custom_name,
+    )
+
+
+@router.delete(
+    "/devices/{device_id}/name",
+    response_model=DeviceNameMutationResponse,
+)
+def delete_custom_device_name(
+    device_id: str,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DeviceNameMutationResponse:
+    """Remove a user-defined custom name without altering detected hostnames."""
+    return service.clear_custom_device_name(device_id=device_id)
 
 
 @router.get("/history", response_model=DiscoveryHistoryResponse)

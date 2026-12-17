@@ -14,6 +14,7 @@ from app.api.network_routes import router as network_router
 from app.api.routes import router as api_router
 from app.core.config import Settings, get_settings
 from app.db.sqlite import init_database
+from app.services.device_intelligence import DeviceNameResolutionService
 from app.services.network_discovery import WindowsNetworkDiscoveryService
 from app.services.network_manager import (
     NetworkServiceError,
@@ -32,10 +33,24 @@ def create_app(
     resolved_network_service = network_service or WindowsNetworkManagerService(
         db_path=resolved_settings.resolved_db_path
     )
-    resolved_discovery_service = discovery_service or WindowsNetworkDiscoveryService(
-        network_service=resolved_network_service,
-        db_path=resolved_settings.resolved_db_path,
-    )
+    if discovery_service is not None:
+        resolved_discovery_service = discovery_service
+    else:
+        dhcp_token = (
+            resolved_settings.dhcp_api_token.get_secret_value()
+            if resolved_settings.dhcp_api_token
+            else None
+        )
+        name_service = DeviceNameResolutionService(
+            dhcp_leases_file=resolved_settings.dhcp_leases_file,
+            dhcp_api_url=resolved_settings.dhcp_api_url,
+            dhcp_api_token=dhcp_token,
+        )
+        resolved_discovery_service = WindowsNetworkDiscoveryService(
+            network_service=resolved_network_service,
+            db_path=resolved_settings.resolved_db_path,
+            name_resolution_service=name_service,
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -67,7 +82,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origin_list,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 

@@ -406,6 +406,14 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
             mac_address TEXT,
             is_randomized_mac INTEGER NOT NULL DEFAULT 0,
             hostname TEXT,
+            detected_hostname TEXT,
+            hostname_source TEXT,
+            custom_device_name TEXT,
+            hostname_confidence TEXT NOT NULL DEFAULT 'none',
+            last_hostname_resolution_at TEXT,
+            available_name_sources_json TEXT NOT NULL DEFAULT '[]',
+            name_candidates_json TEXT NOT NULL DEFAULT '[]',
+            resolution_attempts_json TEXT NOT NULL DEFAULT '[]',
             interface_name TEXT NOT NULL,
             is_gateway INTEGER NOT NULL DEFAULT 0,
             is_local_host INTEGER NOT NULL DEFAULT 0,
@@ -443,17 +451,92 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
         """
     )
 
+    # Idempotent Phase 04 migration preserving pre-existing Phase 03 device records
+    existing_cols = {
+        row[1]
+        for row in connection.execute(
+            "PRAGMA table_info(discovered_devices);"
+        ).fetchall()
+    }
+    phase04_migrations = [
+        ("detected_hostname", "TEXT"),
+        ("hostname_source", "TEXT"),
+        ("custom_device_name", "TEXT"),
+        ("hostname_confidence", "TEXT NOT NULL DEFAULT 'none'"),
+        ("last_hostname_resolution_at", "TEXT"),
+        ("available_name_sources_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("name_candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("resolution_attempts_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ]
+    migrated = False
+    for col_name, col_def in phase04_migrations:
+        if col_name not in existing_cols:
+            connection.execute(
+                f"ALTER TABLE discovered_devices ADD COLUMN {col_name} {col_def};"
+            )
+            migrated = True
+
+    if migrated:
+        connection.execute(
+            """
+            UPDATE discovered_devices
+            SET
+                detected_hostname = hostname,
+                hostname_source = CASE
+                    WHEN is_local_host = 1 AND hostname IS NOT NULL THEN 'Reverse DNS'
+                    WHEN hostname IS NOT NULL THEN 'Reverse DNS'
+                    ELSE NULL
+                END,
+                hostname_confidence = CASE
+                    WHEN hostname IS NOT NULL THEN 'high'
+                    ELSE 'none'
+                END
+            WHERE detected_hostname IS NULL AND hostname IS NOT NULL;
+            """
+        )
+
+
+def _safe_json_list(raw_val: str | None) -> list:
+    if not raw_val:
+        return []
+    try:
+        parsed = json.loads(raw_val)
+        return parsed if isinstance(parsed, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
 
 def _deserialize_device_row(row: sqlite3.Row) -> dict:
     data = dict(row)
-    raw_sources = data.pop("discovery_sources_json", "[]")
-    try:
-        parsed_sources = json.loads(raw_sources)
-        data["discovery_sources"] = (
-            parsed_sources if isinstance(parsed_sources, list) else []
-        )
-    except (json.JSONDecodeError, TypeError):
-        data["discovery_sources"] = []
+    data["discovery_sources"] = _safe_json_list(
+        data.pop("discovery_sources_json", "[]")
+    )
+    raw_name_sources = _safe_json_list(
+        data.pop("available_name_sources_json", "[]")
+    )
+    data["name_candidates"] = _safe_json_list(
+        data.pop("name_candidates_json", "[]")
+    )
+    data["resolution_attempts"] = _safe_json_list(
+        data.pop("resolution_attempts_json", "[]")
+    )
+
+    detected_host = data.get("detected_hostname") or data.get("hostname")
+    data["detected_hostname"] = detected_host
+    data["hostname"] = detected_host
+    if detected_host and not data.get("hostname_source"):
+        data["hostname_source"] = "Reverse DNS"
+    if not data.get("hostname_confidence"):
+        data["hostname_confidence"] = "high" if detected_host else "none"
+
+    custom_name = data.get("custom_device_name")
+    normalized_sources = [s for s in raw_name_sources if s and s != "Manual"]
+    if data.get("hostname_source") and data["hostname_source"] not in normalized_sources:
+        normalized_sources.insert(0, data["hostname_source"])
+    if custom_name:
+        normalized_sources = ["Manual"] + normalized_sources
+    data["available_name_sources"] = normalized_sources
+
     data["is_randomized_mac"] = bool(data.get("is_randomized_mac"))
     data["is_gateway"] = bool(data.get("is_gateway"))
     data["is_local_host"] = bool(data.get("is_local_host"))
@@ -548,7 +631,44 @@ def sync_discovered_devices_batch(
                     if matched["ip_address"] != obs_ip
                     else matched.get("previous_ip")
                 )
-                hostname = obs.get("hostname") or matched.get("hostname")
+                obs_det_host = obs.get("detected_hostname") or obs.get("hostname")
+                detected_hostname = obs_det_host or matched.get("detected_hostname") or matched.get("hostname")
+                hostname_source = (
+                    obs.get("hostname_source")
+                    if obs_det_host
+                    else matched.get("hostname_source")
+                )
+                hostname_confidence = (
+                    obs.get("hostname_confidence")
+                    if obs_det_host
+                    else (matched.get("hostname_confidence") or "none")
+                )
+                last_res_at = obs.get("last_hostname_resolution_at") or matched.get(
+                    "last_hostname_resolution_at"
+                )
+                # NEVER overwrite custom_device_name during automatic discovery scans
+                custom_device_name = matched.get("custom_device_name")
+
+                avail_name_sources: list[str] = []
+                for ns in list(obs.get("available_name_sources", [])) + [
+                    s for s in matched.get("available_name_sources", []) if s != "Manual"
+                ]:
+                    if ns and ns != "Manual" and ns not in avail_name_sources:
+                        avail_name_sources.append(ns)
+                if hostname_source and hostname_source not in avail_name_sources:
+                    avail_name_sources.insert(0, hostname_source)
+
+                name_candidates = (
+                    obs.get("name_candidates")
+                    if obs.get("name_candidates")
+                    else matched.get("name_candidates", [])
+                )
+                resolution_attempts = (
+                    obs.get("resolution_attempts")
+                    if obs.get("resolution_attempts")
+                    else matched.get("resolution_attempts", [])
+                )
+
                 merged_sources: list[str] = []
                 for src in list(obs.get("discovery_sources", [])) + list(
                     matched.get("discovery_sources", [])
@@ -564,7 +684,26 @@ def sync_discovered_devices_batch(
             else:
                 first_seen = scan_timestamp
                 prev_ip = None
-                hostname = obs.get("hostname")
+                detected_hostname = obs.get("detected_hostname") or obs.get("hostname")
+                hostname_source = (
+                    obs.get("hostname_source")
+                    or ("Reverse DNS" if detected_hostname else None)
+                )
+                hostname_confidence = (
+                    obs.get("hostname_confidence")
+                    or ("high" if detected_hostname else "none")
+                )
+                last_res_at = obs.get("last_hostname_resolution_at")
+                custom_device_name = None
+                avail_name_sources = [
+                    s
+                    for s in obs.get("available_name_sources", [])
+                    if s and s != "Manual"
+                ]
+                if hostname_source and hostname_source not in avail_name_sources:
+                    avail_name_sources.insert(0, hostname_source)
+                name_candidates = list(obs.get("name_candidates", []))
+                resolution_attempts = list(obs.get("resolution_attempts", []))
                 merged_sources = list(obs.get("discovery_sources", []))
                 last_check = obs.get("last_availability_check_at")
                 last_ok = obs.get("last_successful_check_at")
@@ -583,6 +722,14 @@ def sync_discovered_devices_batch(
                     mac_address,
                     is_randomized_mac,
                     hostname,
+                    detected_hostname,
+                    hostname_source,
+                    custom_device_name,
+                    hostname_confidence,
+                    last_hostname_resolution_at,
+                    available_name_sources_json,
+                    name_candidates_json,
+                    resolution_attempts_json,
                     interface_name,
                     is_gateway,
                     is_local_host,
@@ -594,13 +741,21 @@ def sync_discovered_devices_batch(
                     last_seen_at,
                     last_availability_check_at,
                     last_successful_check_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(device_id) DO UPDATE SET
                     ip_address = excluded.ip_address,
                     previous_ip = excluded.previous_ip,
                     mac_address = COALESCE(excluded.mac_address, discovered_devices.mac_address),
                     is_randomized_mac = excluded.is_randomized_mac,
                     hostname = excluded.hostname,
+                    detected_hostname = excluded.detected_hostname,
+                    hostname_source = excluded.hostname_source,
+                    custom_device_name = discovered_devices.custom_device_name,
+                    hostname_confidence = excluded.hostname_confidence,
+                    last_hostname_resolution_at = excluded.last_hostname_resolution_at,
+                    available_name_sources_json = excluded.available_name_sources_json,
+                    name_candidates_json = excluded.name_candidates_json,
+                    resolution_attempts_json = excluded.resolution_attempts_json,
                     interface_name = excluded.interface_name,
                     is_gateway = excluded.is_gateway,
                     is_local_host = excluded.is_local_host,
@@ -619,7 +774,15 @@ def sync_discovered_devices_batch(
                     prev_ip,
                     obs_mac,
                     1 if obs.get("is_randomized_mac") else 0,
-                    hostname,
+                    detected_hostname,
+                    detected_hostname,
+                    hostname_source,
+                    custom_device_name,
+                    hostname_confidence or "none",
+                    last_res_at,
+                    json.dumps(avail_name_sources),
+                    json.dumps(name_candidates),
+                    json.dumps(resolution_attempts),
                     interface_name,
                     1 if obs.get("is_gateway") else 0,
                     1 if obs.get("is_local_host") else 0,
@@ -693,6 +856,102 @@ def get_discovered_device(db_path: Path, device_id: str) -> dict | None:
         with sqlite3.connect(db_path) as connection:
             connection.row_factory = sqlite3.Row
             _ensure_discovery_tables(connection)
+            row = connection.execute(
+                "SELECT * FROM discovered_devices WHERE device_id = ?;",
+                (device_id,),
+            ).fetchone()
+            return _deserialize_device_row(row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def update_device_custom_name(
+    db_path: Path,
+    *,
+    device_id: str,
+    custom_device_name: str | None,
+) -> dict | None:
+    """Set, edit, or clear a user-assigned custom device name without altering detected_hostname."""
+    if not db_path.exists():
+        return None
+    try:
+        with sqlite3.connect(db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            _ensure_discovery_tables(connection)
+            cursor = connection.execute(
+                """
+                UPDATE discovered_devices
+                SET custom_device_name = ?
+                WHERE device_id = ?;
+                """,
+                (custom_device_name, device_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+            connection.commit()
+            row = connection.execute(
+                "SELECT * FROM discovered_devices WHERE device_id = ?;",
+                (device_id,),
+            ).fetchone()
+            return _deserialize_device_row(row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def update_device_name_intelligence(
+    db_path: Path,
+    *,
+    device_id: str,
+    detected_hostname: str | None,
+    hostname_source: str | None,
+    hostname_confidence: str,
+    last_hostname_resolution_at: str,
+    available_name_sources: list[str],
+    name_candidates: list[dict],
+    resolution_attempts: list[dict],
+) -> dict | None:
+    """Persist multi-source automatic name resolution telemetry without altering custom_device_name."""
+    if not db_path.exists():
+        return None
+    clean_sources = [s for s in available_name_sources if s and s != "Manual"]
+    try:
+        with sqlite3.connect(db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            _ensure_discovery_tables(connection)
+            cursor = connection.execute(
+                """
+                UPDATE discovered_devices
+                SET
+                    hostname = COALESCE(?, hostname),
+                    detected_hostname = COALESCE(?, detected_hostname),
+                    hostname_source = COALESCE(?, hostname_source),
+                    hostname_confidence = CASE
+                        WHEN ? IS NOT NULL THEN ?
+                        WHEN detected_hostname IS NOT NULL THEN hostname_confidence
+                        ELSE 'none'
+                    END,
+                    last_hostname_resolution_at = ?,
+                    available_name_sources_json = ?,
+                    name_candidates_json = ?,
+                    resolution_attempts_json = ?
+                WHERE device_id = ?;
+                """,
+                (
+                    detected_hostname,
+                    detected_hostname,
+                    hostname_source,
+                    detected_hostname,
+                    hostname_confidence,
+                    last_hostname_resolution_at,
+                    json.dumps(clean_sources),
+                    json.dumps(name_candidates),
+                    json.dumps(resolution_attempts),
+                    device_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+            connection.commit()
             row = connection.execute(
                 "SELECT * FROM discovered_devices WHERE device_id = ?;",
                 (device_id,),

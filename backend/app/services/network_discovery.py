@@ -29,9 +29,15 @@ from app.db.sqlite import (
     list_discovery_scans,
     record_discovery_scan,
     sync_discovered_devices_batch,
+    update_device_custom_name,
+    update_device_name_intelligence,
 )
 from app.schemas.discovery import (
+    DEVICE_INTELLIGENCE_PRIVACY_NOTICE,
+    NAME_RESOLUTION_PRIORITY,
     VISIBILITY_AND_ACCURACY_NOTICE,
+    DeviceIntelligenceResponse,
+    DeviceNameMutationResponse,
     DeviceStatusCounts,
     DiscoveredDeviceRecord,
     DiscoveryDeviceDetailResponse,
@@ -42,6 +48,13 @@ from app.schemas.discovery import (
     DiscoveryScopeInfo,
     DiscoveryStatusResponse,
     GatewaySummary,
+    NameCandidateRecord,
+    NameResolutionAttemptRecord,
+)
+from app.services.device_intelligence import (
+    DeviceNameResolutionService,
+    MethodOutcome,
+    MultiSourceResolutionResult,
 )
 from app.services.network_manager import (
     CommandResult,
@@ -434,6 +447,7 @@ class WindowsNetworkDiscoveryService:
         platform_name: str | None = None,
         reverse_dns_resolver: Callable[[str], str | None] | None = None,
         local_hostname_getter: Callable[[], str | None] | None = None,
+        name_resolution_service: DeviceNameResolutionService | None = None,
         default_max_probe_hosts: int = DEFAULT_MAX_PROBE_HOSTS,
         ping_timeout_ms: int = DEFAULT_PING_TIMEOUT_MS,
         scan_timeout_seconds: float = DEFAULT_SCAN_TIMEOUT_SECONDS,
@@ -444,6 +458,40 @@ class WindowsNetworkDiscoveryService:
         self._platform = platform_name or sys.platform
         self._reverse_dns = reverse_dns_resolver or default_reverse_dns_lookup
         self._local_hostname = local_hostname_getter or default_local_hostname_getter
+
+        if name_resolution_service is not None:
+            self._name_resolver = name_resolution_service
+            self._use_multi_source_in_scan = True
+        elif command_runner is not None:
+            # Mocked OS command runner (Phase 03 tests): isolate external UDP sockets
+            def _wrapped_rdns(ip_s: str, _mac: str | None, _t: float) -> MethodOutcome:
+                resolved = self._reverse_dns(ip_s)
+                if resolved:
+                    return MethodOutcome(
+                        status="resolved",
+                        hostname=resolved,
+                        detail="Resolved via reverse DNS resolver.",
+                    )
+                return MethodOutcome(status="not_found", detail="No PTR record.")
+
+            def _mock_disabled(_ip: str, _mac: str | None, _t: float) -> MethodOutcome:
+                return MethodOutcome(
+                    status="unavailable",
+                    detail="External multicast/NetBIOS socket disabled in mocked command test mode.",
+                )
+
+            self._name_resolver = DeviceNameResolutionService(
+                reverse_dns_fn=_wrapped_rdns,
+                mdns_fn=_mock_disabled,
+                netbios_fn=_mock_disabled,
+                llmnr_fn=_mock_disabled,
+                cache_ttl_seconds=0.0,
+            )
+            self._use_multi_source_in_scan = False
+        else:
+            self._name_resolver = DeviceNameResolutionService()
+            self._use_multi_source_in_scan = True
+
         self._default_max_probe_hosts = max(
             1, min(HARD_MAX_PROBE_HOSTS, default_max_probe_hosts)
         )
@@ -580,7 +628,44 @@ class WindowsNetworkDiscoveryService:
     @staticmethod
     def _to_device_record(row: dict) -> DiscoveredDeviceRecord:
         mac = row.get("mac_address")
-        hostname = row.get("hostname")
+        detected_hostname = row.get("detected_hostname") or row.get("hostname")
+        custom_name = row.get("custom_device_name")
+        hostname_source = row.get("hostname_source") or (
+            "Reverse DNS" if detected_hostname else None
+        )
+        hostname_conf = row.get("hostname_confidence") or (
+            "high" if detected_hostname else "none"
+        )
+        display_name = custom_name or detected_hostname
+        effective_source = (
+            "Manual"
+            if custom_name
+            else hostname_source
+        )
+
+        raw_avail_sources = list(row.get("available_name_sources", []))
+        if hostname_source and hostname_source not in raw_avail_sources:
+            raw_avail_sources.insert(0, hostname_source)
+        if custom_name and "Manual" not in raw_avail_sources:
+            raw_avail_sources.insert(0, "Manual")
+        elif not custom_name:
+            raw_avail_sources = [s for s in raw_avail_sources if s != "Manual"]
+
+        raw_candidates = row.get("name_candidates", [])
+        candidates = [
+            c if isinstance(c, NameCandidateRecord) else NameCandidateRecord(**c)
+            for c in raw_candidates
+            if isinstance(c, (dict, NameCandidateRecord))
+        ]
+        if detected_hostname and hostname_source and not candidates:
+            candidates = [
+                NameCandidateRecord(
+                    source=hostname_source,
+                    hostname=detected_hostname,
+                    confidence=hostname_conf if hostname_conf != "none" else "medium",
+                )
+            ]
+
         is_rand = bool(row.get("is_randomized_mac"))
         notes: list[str] = []
 
@@ -590,14 +675,18 @@ class WindowsNetworkDiscoveryService:
             notes.append(
                 f"Default gateway identified via {row.get('gateway_detection_source') or 'os_ipconfig_default_gateway'}."
             )
+        if custom_name:
+            notes.append(
+                f"Display name '{custom_name}' is manually user-assigned (detected hostname: {detected_hostname or 'Unavailable'})."
+            )
         if mac is None:
             notes.append("MAC address unavailable from local ARP/neighbor tables.")
         elif is_rand:
             notes.append(
                 "Locally administered MAC bit (IEEE 802 U/L) set; may reflect OS Wi-Fi MAC randomization or virtual NIC."
             )
-        if hostname is None:
-            notes.append("Hostname unresolvable via local reverse DNS.")
+        if detected_hostname is None:
+            notes.append("Hostname unresolvable across active local name resolution sources.")
         if row.get("previous_ip"):
             notes.append(
                 f"Device IPv4 updated from previous address {row['previous_ip']} (matched by MAC on this network profile)."
@@ -613,8 +702,17 @@ class WindowsNetworkDiscoveryService:
             mac_origin="discovered" if mac else "unavailable",
             is_randomized_mac=is_rand,
             randomized_mac_origin="inferred" if mac else "unavailable",
-            hostname=hostname,
-            hostname_origin="discovered" if hostname else "unavailable",
+            hostname=detected_hostname,
+            hostname_origin="discovered" if detected_hostname else "unavailable",
+            display_name=display_name,
+            effective_name_source=effective_source,
+            detected_hostname=detected_hostname,
+            hostname_source=hostname_source,
+            custom_device_name=custom_name,
+            hostname_confidence=hostname_conf,
+            last_hostname_resolution_at=row.get("last_hostname_resolution_at"),
+            available_name_sources=raw_avail_sources,
+            name_candidates=candidates,
             interface_name=row["interface_name"],
             is_gateway=bool(row.get("is_gateway")),
             is_local_host=bool(row.get("is_local_host")),
@@ -972,51 +1070,68 @@ class WindowsNetworkDiscoveryService:
             if scope.default_gateway:
                 candidate_ips.add(scope.default_gateway)
 
-            def _safe_resolve_remote_hostname(target_ip: str) -> tuple[str, str | None]:
-                try:
-                    return target_ip, self._reverse_dns(target_ip)
-                except (
-                    concurrent.futures.TimeoutError,
-                    TimeoutError,
-                    socket.herror,
-                    socket.gaierror,
-                    OSError,
-                ):
-                    return target_ip, None
-
             sorted_candidates = sorted(
                 candidate_ips, key=lambda s: ipaddress.IPv4Address(s)
             )
-            remote_candidates = [
-                ip for ip in sorted_candidates if ip != scope.local_ipv4
-            ]
+            remote_targets: list[tuple[str, str | None]] = []
+            for ip_s in sorted_candidates:
+                if ip_s == scope.local_ipv4:
+                    continue
+                cand_mac = (arp_entries.get(ip_s) or {}).get("mac_address") or (
+                    neighbor_entries.get(ip_s) or {}
+                ).get("mac_address")
+                remote_targets.append((ip_s, cand_mac))
+
+            multi_results: dict[str, MultiSourceResolutionResult] = {}
             resolved_hostnames: dict[str, str | None] = {}
 
-            if remote_candidates:
+            if remote_targets:
                 _check_deadline("reverse_dns_resolution")
                 dns_remaining = max(0.05, deadline - time.monotonic())
-                dns_pool = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=min(MAX_PING_WORKERS, len(remote_candidates))
-                )
-                try:
-                    dns_futures = {
-                        dns_pool.submit(_safe_resolve_remote_hostname, ip): ip
-                        for ip in remote_candidates
-                    }
-                    done_dns, not_done_dns = concurrent.futures.wait(
-                        dns_futures.keys(), timeout=dns_remaining
+                if self._use_multi_source_in_scan:
+                    # Non-blocking bounded multi-source resolution across discovered targets
+                    multi_results = self._name_resolver.resolve_batch(
+                        remote_targets,
+                        local_interface_ip=scope.local_ipv4,
+                        total_budget_seconds=min(4.0, dns_remaining),
                     )
-                    if not_done_dns:
-                        for pending in not_done_dns:
-                            pending.cancel()
-                        raise DiscoveryTimeoutError(
-                            f"Discovery scan timed out during reverse DNS resolution (limit: {self._scan_timeout_seconds}s)."
+                else:
+                    def _safe_resolve_remote_hostname(
+                        target_ip: str,
+                    ) -> tuple[str, str | None]:
+                        try:
+                            return target_ip, self._reverse_dns(target_ip)
+                        except (
+                            concurrent.futures.TimeoutError,
+                            TimeoutError,
+                            socket.herror,
+                            socket.gaierror,
+                            OSError,
+                        ):
+                            return target_ip, None
+
+                    dns_pool = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=min(MAX_PING_WORKERS, len(remote_targets))
+                    )
+                    try:
+                        dns_futures = {
+                            dns_pool.submit(_safe_resolve_remote_hostname, ip_s): ip_s
+                            for ip_s, _ in remote_targets
+                        }
+                        done_dns, not_done_dns = concurrent.futures.wait(
+                            dns_futures.keys(), timeout=dns_remaining
                         )
-                    for fut in done_dns:
-                        r_ip, r_host = fut.result()
-                        resolved_hostnames[r_ip] = r_host
-                finally:
-                    dns_pool.shutdown(wait=False, cancel_futures=True)
+                        if not_done_dns:
+                            for pending in not_done_dns:
+                                pending.cancel()
+                            raise DiscoveryTimeoutError(
+                                f"Discovery scan timed out during reverse DNS resolution (limit: {self._scan_timeout_seconds}s)."
+                            )
+                        for fut in done_dns:
+                            r_ip, r_host = fut.result()
+                            resolved_hostnames[r_ip] = r_host
+                    finally:
+                        dns_pool.shutdown(wait=False, cancel_futures=True)
 
             try:
                 local_host_name = self._local_hostname()
@@ -1058,20 +1173,58 @@ class WindowsNetworkDiscoveryService:
                 if not sources:
                     continue
 
-                # Determine online / unknown status honestly:
-                # - Local host, ICMP echo responder, or Neighbor 'reachable' -> 'online'
-                # - Observed in ARP/neighbor/gateway config but ICMP silent -> 'unknown'
                 neigh_state = (neigh_item or {}).get("neighbor_state")
                 if is_local or ping_ok or neigh_state == "reachable":
                     dev_status = "online"
                 else:
                     dev_status = "unknown"
 
-                hostname = (
-                    local_host_name
-                    if is_local
-                    else resolved_hostnames.get(ip_str)
-                )
+                det_source: str | None = None
+                det_conf: str = "none"
+                avail_name_sources: list[str] = []
+                name_candidates_payload: list[dict] = []
+                attempts_payload: list[dict] = []
+                last_res_at: str | None = scan_now
+
+                if is_local:
+                    hostname = local_host_name
+                    if hostname:
+                        det_source = "Reverse DNS"
+                        det_conf = "high"
+                        avail_name_sources = ["Reverse DNS"]
+                        name_candidates_payload = [
+                            {
+                                "source": "Reverse DNS",
+                                "hostname": hostname,
+                                "confidence": "high",
+                            }
+                        ]
+                elif ip_str in multi_results:
+                    m_res = multi_results[ip_str]
+                    hostname = m_res.detected_hostname
+                    det_source = m_res.hostname_source
+                    det_conf = m_res.hostname_confidence
+                    avail_name_sources = list(m_res.available_name_sources)
+                    name_candidates_payload = [
+                        c.model_dump() for c in m_res.name_candidates
+                    ]
+                    attempts_payload = [
+                        a.model_dump() for a in m_res.resolution_attempts
+                    ]
+                    last_res_at = m_res.resolved_at
+                else:
+                    hostname = resolved_hostnames.get(ip_str)
+                    if hostname:
+                        det_source = "Reverse DNS"
+                        det_conf = "high"
+                        avail_name_sources = ["Reverse DNS"]
+                        name_candidates_payload = [
+                            {
+                                "source": "Reverse DNS",
+                                "hostname": hostname,
+                                "confidence": "high",
+                            }
+                        ]
 
                 gw_det_source: str | None = None
                 if is_gw:
@@ -1088,6 +1241,13 @@ class WindowsNetworkDiscoveryService:
                         "mac_address": mac,
                         "is_randomized_mac": is_locally_administered_mac(mac),
                         "hostname": hostname,
+                        "detected_hostname": hostname,
+                        "hostname_source": det_source,
+                        "hostname_confidence": det_conf,
+                        "last_hostname_resolution_at": last_res_at,
+                        "available_name_sources": avail_name_sources,
+                        "name_candidates": name_candidates_payload,
+                        "resolution_attempts": attempts_payload,
                         "is_gateway": is_gw,
                         "is_local_host": is_local,
                         "gateway_detection_source": gw_det_source,
@@ -1277,8 +1437,11 @@ class WindowsNetworkDiscoveryService:
                 if q in d.ip_address.lower()
                 or (d.mac_address and q in d.mac_address.lower())
                 or (d.hostname and q in d.hostname.lower())
+                or (d.custom_device_name and q in d.custom_device_name.lower())
+                or (d.display_name and q in d.display_name.lower())
                 or q in d.discovery_source.lower()
                 or any(q in s.lower() for s in d.discovery_sources)
+                or any(q in ns.lower() for ns in d.available_name_sources)
             ]
 
         return DiscoveryDevicesListResponse(
@@ -1330,5 +1493,195 @@ class WindowsNetworkDiscoveryService:
         return DiscoveryHistoryResponse(
             count=len(scans),
             scans=scans,
+            timestamp=utc_now_iso(),
+        )
+
+    # -------------------------------------------------------------------------
+    # Phase 04 – Device Intelligence & Multi-Source Name Resolution Actions
+    # -------------------------------------------------------------------------
+
+    def _build_intelligence_response(self, row: dict) -> DeviceIntelligenceResponse:
+        device_rec = self._to_device_record(row)
+        raw_attempts = row.get("resolution_attempts", [])
+        attempts = [
+            a
+            if isinstance(a, NameResolutionAttemptRecord)
+            else NameResolutionAttemptRecord(**a)
+            for a in raw_attempts
+            if isinstance(a, (dict, NameResolutionAttemptRecord))
+        ]
+        return DeviceIntelligenceResponse(
+            device=device_rec,
+            display_name=device_rec.display_name,
+            effective_name_source=device_rec.effective_name_source,
+            detected_hostname=device_rec.detected_hostname,
+            hostname_source=device_rec.hostname_source,
+            custom_device_name=device_rec.custom_device_name,
+            hostname_confidence=device_rec.hostname_confidence,
+            last_hostname_resolution_at=device_rec.last_hostname_resolution_at,
+            available_name_sources=device_rec.available_name_sources,
+            name_candidates=device_rec.name_candidates,
+            resolution_attempts=attempts,
+            resolution_priority=list(NAME_RESOLUTION_PRIORITY),
+            dhcp_integration=self._name_resolver.get_dhcp_integration_status(),
+            privacy_notice=DEVICE_INTELLIGENCE_PRIVACY_NOTICE,
+            timestamp=utc_now_iso(),
+        )
+
+    def get_device_intelligence(self, device_id: str) -> DeviceIntelligenceResponse:
+        """Return complete multi-source name attribution and attempt history for a device."""
+        self._ensure_windows()
+        row = (
+            get_discovered_device(self._db_path, device_id)
+            if self._db_path
+            else None
+        )
+        if row is None:
+            raise DiscoveryDeviceNotFoundError(
+                f"Discovered device '{device_id}' was not found."
+            )
+        return self._build_intelligence_response(row)
+
+    def resolve_device_name_by_id(
+        self,
+        device_id: str,
+        *,
+        force_refresh: bool = True,
+    ) -> DeviceIntelligenceResponse:
+        """Run bounded multi-source name resolution for an authorized local subnet device."""
+        scope, subnet = self.identify_active_scope()
+        row = (
+            get_discovered_device(self._db_path, device_id)
+            if self._db_path
+            else None
+        )
+        if row is None:
+            raise DiscoveryDeviceNotFoundError(
+                f"Discovered device '{device_id}' was not found."
+            )
+
+        if not scope.eligible or subnet is None:
+            raise DiscoveryUnavailableError(
+                scope.eligibility_reason
+                or "No eligible local IPv4 network is currently connected."
+            )
+
+        try:
+            target_addr = ipaddress.IPv4Address(row["ip_address"])
+        except ipaddress.AddressValueError as exc:
+            raise DiscoveryUnavailableError(
+                f"Invalid device IPv4 address '{row['ip_address']}'."
+            ) from exc
+
+        if (
+            row["network_profile_id"] != scope.network_profile_id
+            or not _is_usable_subnet_host(target_addr, subnet)
+        ):
+            raise DiscoveryScopeViolationError(
+                f"Device '{row['ip_address']}' belongs to a different or out-of-scope network; "
+                "name resolution queries are strictly restricted to the currently connected local subnet."
+            )
+
+        res = self._name_resolver.resolve_device_name(
+            ip_address=row["ip_address"],
+            mac_address=row.get("mac_address"),
+            local_interface_ip=scope.local_ipv4,
+            force_refresh=force_refresh,
+        )
+
+        det_host = res.detected_hostname
+        det_src = res.hostname_source
+        det_conf = res.hostname_confidence
+        avail_sources = list(res.available_name_sources)
+        candidates = [c.model_dump() for c in res.name_candidates]
+        attempts = [a.model_dump() for a in res.resolution_attempts]
+
+        # Ensure local computer's own OS hostname remains available if PTR is absent
+        if row.get("is_local_host") and not det_host:
+            local_name = self._local_hostname()
+            if local_name:
+                det_host = local_name
+                det_src = "Reverse DNS"
+                det_conf = "high"
+                if "Reverse DNS" not in avail_sources:
+                    avail_sources.insert(0, "Reverse DNS")
+                candidates.insert(
+                    0,
+                    {
+                        "source": "Reverse DNS",
+                        "hostname": local_name,
+                        "confidence": "high",
+                    },
+                )
+
+        if self._db_path:
+            updated_row = update_device_name_intelligence(
+                self._db_path,
+                device_id=device_id,
+                detected_hostname=det_host,
+                hostname_source=det_src,
+                hostname_confidence=det_conf,
+                last_hostname_resolution_at=res.resolved_at,
+                available_name_sources=avail_sources,
+                name_candidates=candidates,
+                resolution_attempts=attempts,
+            )
+        else:
+            updated_row = dict(row)
+
+        if updated_row is None:
+            raise DiscoveryDeviceNotFoundError(
+                f"Discovered device '{device_id}' could not be updated."
+            )
+        return self._build_intelligence_response(updated_row)
+
+    def set_custom_device_name(
+        self,
+        device_id: str,
+        *,
+        custom_name: str,
+    ) -> DeviceNameMutationResponse:
+        """Assign or update a manual custom device name without altering detected_hostname."""
+        self._ensure_windows()
+        if not self._db_path:
+            raise DiscoveryUnavailableError("Device inventory database is not configured.")
+
+        updated = update_device_custom_name(
+            self._db_path,
+            device_id=device_id,
+            custom_device_name=custom_name,
+        )
+        if updated is None:
+            raise DiscoveryDeviceNotFoundError(
+                f"Discovered device '{device_id}' was not found."
+            )
+        record = self._to_device_record(updated)
+        return DeviceNameMutationResponse(
+            success=True,
+            message=f"Saved custom name '{custom_name}' for device {record.ip_address}.",
+            device=record,
+            timestamp=utc_now_iso(),
+        )
+
+    def clear_custom_device_name(self, device_id: str) -> DeviceNameMutationResponse:
+        """Remove a manual custom device name, reverting display priority to detected_hostname."""
+        self._ensure_windows()
+        if not self._db_path:
+            raise DiscoveryUnavailableError("Device inventory database is not configured.")
+
+        updated = update_device_custom_name(
+            self._db_path,
+            device_id=device_id,
+            custom_device_name=None,
+        )
+        if updated is None:
+            raise DiscoveryDeviceNotFoundError(
+                f"Discovered device '{device_id}' was not found."
+            )
+        record = self._to_device_record(updated)
+        return DeviceNameMutationResponse(
+            success=True,
+            message=f"Cleared custom name for device {record.ip_address}.",
+            device=record,
             timestamp=utc_now_iso(),
         )
