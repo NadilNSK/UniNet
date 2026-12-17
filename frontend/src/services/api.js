@@ -250,3 +250,121 @@ export async function updateNetworkProfileLabel({ networkId, label = null }) {
 
   return response.json();
 }
+
+export async function fetchDiscoveryStatus(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/status`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to load discovery scope status')
+    );
+  }
+
+  return response.json();
+}
+
+export async function startDiscoveryScan({
+  confirmAuthorizedLocalScan = false,
+  maxProbeHosts = null,
+} = {}) {
+  const body = {
+    confirm_authorized_local_scan: Boolean(confirmAuthorizedLocalScan),
+  };
+  if (maxProbeHosts !== null && maxProbeHosts !== undefined) {
+    body.max_probe_hosts = Number(maxProbeHosts);
+  }
+
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/scan`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Local network discovery scan failed')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchDiscoveredDevices(
+  { networkProfileId = null, status = null, role = null, search = null } = {},
+  signal
+) {
+  const params = new URLSearchParams();
+  if (networkProfileId) params.set('network_profile_id', networkProfileId);
+  if (status && status !== 'all') params.set('status', status);
+  if (role && role !== 'all') params.set('role', role);
+  if (search && search.trim()) params.set('search', search.trim());
+
+  const qs = params.toString();
+  const url = `${API_BASE_URL}/api/v1/discovery/devices${qs ? `?${qs}` : ''}`;
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to load discovered devices')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchDiscoveredDeviceDetail(deviceId, signal) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/discovery/devices/${encodeURIComponent(deviceId)}`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal,
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to load device details')
+    );
+  }
+
+  return response.json();
+}
+
+export async function fetchDiscoveryHistory(
+  { networkProfileId = null, limit = 10 } = {},
+  signal
+) {
+  const params = new URLSearchParams();
+  if (networkProfileId) params.set('network_profile_id', networkProfileId);
+  if (limit) params.set('limit', String(limit));
+
+  const qs = params.toString();
+  const url = `${API_BASE_URL}/api/v1/discovery/history${qs ? `?${qs}` : ''}`;
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await extractApiErrorMessage(response, 'Failed to load discovery scan history')
+    );
+  }
+
+  return response.json();
+}

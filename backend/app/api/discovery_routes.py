@@ -1,0 +1,96 @@
+"""Modular FastAPI routes for Phase 03 – Network Discovery.
+
+Exposes local network scope status, user-confirmed bounded discovery scanning,
+persistent device inventory queries, single-device inspection, and scan history.
+"""
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from app.api.network_routes import get_network_service
+from app.schemas.discovery import (
+    DiscoveryDeviceDetailResponse,
+    DiscoveryDevicesListResponse,
+    DiscoveryHistoryResponse,
+    DiscoveryScanRequest,
+    DiscoveryScanResponse,
+    DiscoveryStatusResponse,
+)
+from app.services.network_discovery import WindowsNetworkDiscoveryService
+
+router = APIRouter(prefix="/api/v1/discovery", tags=["Network Discovery"])
+
+
+def get_discovery_service(request: Request) -> WindowsNetworkDiscoveryService:
+    """Resolve the application-scoped Network Discovery service instance."""
+    service = getattr(request.app.state, "discovery_service", None)
+    if service is None:
+        settings = getattr(request.app.state, "settings", None)
+        db_path = settings.resolved_db_path if settings else None
+        net_service = get_network_service(request)
+        service = WindowsNetworkDiscoveryService(
+            network_service=net_service,
+            db_path=db_path,
+        )
+        request.app.state.discovery_service = service
+    return service
+
+
+@router.get("/status", response_model=DiscoveryStatusResponse)
+def get_discovery_status(
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DiscoveryStatusResponse:
+    """Return active local subnet scope, gateway status, scan state, and device counts."""
+    return service.get_discovery_status()
+
+
+@router.post("/scan", response_model=DiscoveryScanResponse)
+def start_discovery_scan(
+    payload: DiscoveryScanRequest,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DiscoveryScanResponse:
+    """Execute a bounded local subnet discovery scan after explicit user confirmation."""
+    return service.run_discovery_scan(
+        confirm_authorized_local_scan=payload.confirm_authorized_local_scan,
+        target_interface=payload.target_interface,
+        target_subnet_cidr=payload.target_subnet_cidr,
+        max_probe_hosts=payload.max_probe_hosts,
+    )
+
+
+@router.get("/devices", response_model=DiscoveryDevicesListResponse)
+def list_discovered_devices(
+    network_profile_id: str | None = Query(default=None, max_length=128),
+    status: str | None = Query(default=None, max_length=32),
+    role: str | None = Query(default=None, max_length=32),
+    search: str | None = Query(default=None, max_length=128),
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DiscoveryDevicesListResponse:
+    """List inventoried local network devices with search and status/role filtering."""
+    return service.list_devices(
+        network_profile_id=network_profile_id,
+        status_filter=status,
+        role_filter=role,
+        search=search,
+    )
+
+
+@router.get("/devices/{device_id}", response_model=DiscoveryDeviceDetailResponse)
+def get_discovered_device_detail(
+    device_id: str,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DiscoveryDeviceDetailResponse:
+    """Retrieve full telemetry and epistemic notes for a single discovered device."""
+    return service.get_device_detail(device_id)
+
+
+@router.get("/history", response_model=DiscoveryHistoryResponse)
+def get_discovery_history(
+    network_profile_id: str | None = Query(default=None, max_length=128),
+    limit: int = Query(default=20, ge=1, le=100),
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> DiscoveryHistoryResponse:
+    """List historical local network discovery scans."""
+    return service.get_scan_history(
+        network_profile_id=network_profile_id,
+        limit=limit,
+    )

@@ -9,10 +9,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.discovery_routes import router as discovery_router
 from app.api.network_routes import router as network_router
 from app.api.routes import router as api_router
 from app.core.config import Settings, get_settings
 from app.db.sqlite import init_database
+from app.services.network_discovery import WindowsNetworkDiscoveryService
 from app.services.network_manager import (
     NetworkServiceError,
     WindowsNetworkManagerService,
@@ -23,11 +25,16 @@ from app.services.network_manager import (
 def create_app(
     settings: Settings | None = None,
     network_service: WindowsNetworkManagerService | None = None,
+    discovery_service: WindowsNetworkDiscoveryService | None = None,
 ) -> FastAPI:
     """Application factory creating and configuring the FastAPI instance."""
     resolved_settings = settings or get_settings()
     resolved_network_service = network_service or WindowsNetworkManagerService(
         db_path=resolved_settings.resolved_db_path
+    )
+    resolved_discovery_service = discovery_service or WindowsNetworkDiscoveryService(
+        network_service=resolved_network_service,
+        db_path=resolved_settings.resolved_db_path,
     )
 
     @asynccontextmanager
@@ -35,6 +42,7 @@ def create_app(
         application.state.settings = resolved_settings
         application.state.start_time = time.monotonic()
         application.state.network_service = resolved_network_service
+        application.state.discovery_service = resolved_discovery_service
         init_database(
             db_path=resolved_settings.resolved_db_path,
             schema_path=Path(resolved_settings.schema_path),
@@ -53,6 +61,7 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.start_time = time.monotonic()
     application.state.network_service = resolved_network_service
+    application.state.discovery_service = resolved_discovery_service
 
     application.add_middleware(
         CORSMiddleware,
@@ -106,6 +115,7 @@ def create_app(
 
     application.include_router(api_router)
     application.include_router(network_router)
+    application.include_router(discovery_router)
     return application
 
 

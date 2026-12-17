@@ -49,3 +49,49 @@ CREATE TABLE IF NOT EXISTS network_profiles (
     last_detected_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS discovered_devices (
+    device_id TEXT PRIMARY KEY,
+    network_profile_id TEXT NOT NULL,
+    ip_address TEXT NOT NULL,
+    previous_ip TEXT,
+    mac_address TEXT,
+    is_randomized_mac INTEGER NOT NULL DEFAULT 0,
+    hostname TEXT,
+    interface_name TEXT NOT NULL,
+    is_gateway INTEGER NOT NULL DEFAULT 0,
+    is_local_host INTEGER NOT NULL DEFAULT 0,
+    gateway_detection_source TEXT,
+    discovery_source TEXT NOT NULL,
+    discovery_sources_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_availability_check_at TEXT,
+    last_successful_check_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovered_devices_profile
+    ON discovered_devices (network_profile_id);
+
+CREATE INDEX IF NOT EXISTS idx_discovered_devices_profile_mac
+    ON discovered_devices (network_profile_id, mac_address);
+
+CREATE TABLE IF NOT EXISTS discovery_scans (
+    scan_id TEXT PRIMARY KEY,
+    network_profile_id TEXT NOT NULL,
+    interface_name TEXT NOT NULL,
+    local_ip TEXT NOT NULL,
+    subnet_cidr TEXT NOT NULL,
+    gateway_ip TEXT,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    duration_ms INTEGER,
+    probed_count INTEGER NOT NULL DEFAULT 0,
+    discovered_count INTEGER NOT NULL DEFAULT 0,
+    online_count INTEGER NOT NULL DEFAULT 0,
+    offline_count INTEGER NOT NULL DEFAULT 0,
+    unknown_count INTEGER NOT NULL DEFAULT 0,
+    warnings_json TEXT NOT NULL DEFAULT '[]'
+);
+

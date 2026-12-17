@@ -4,7 +4,7 @@ const NAV_ITEMS = [
   { id: 'overview', label: 'Command Baseline', code: 'SYS-00', unlocked: true },
   { id: 'network-manager', label: 'Network Manager', code: 'NET-01', unlocked: true },
   { id: 'universal-detection', label: 'Universal Overview', code: 'DET-02', unlocked: true },
-  { id: 'discovery', label: 'Device Discovery', code: 'DSC-03', unlocked: false },
+  { id: 'discovery', label: 'Device Discovery', code: 'DSC-03', unlocked: true },
   { id: 'security', label: 'Security Monitor', code: 'SOC-04', unlocked: false },
   { id: 'incidents', label: 'Alert Correlation', code: 'INC-05', unlocked: false },
 ];

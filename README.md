@@ -1,11 +1,12 @@
 # UniNet – Universal Network Intelligence & Security Monitoring Platform
 
-> **Lifecycle Stage:** Phase 02 – Universal Network Detection (Windows-first)
+> **Lifecycle Stage:** Phase 03 – Network Discovery (Windows-first)
 
 UniNet is a modular full-stack platform designed with a NOC/SOC dark interface for network intelligence and security monitoring.
 - **Phase 00:** Core architecture, NOC/SOC design system, SQLite bootstrap, health-check API, and test harness.
 - **Phase 01:** Windows-first **Network Connection Manager** for inspecting active IPv4/DNS/gateway routing, detecting Ethernet links and network switching events, scanning visible Wi-Fi networks, and connecting/disconnecting via open, saved Windows profile, or user-supplied WPA2/WPA3 passphrases.
 - **Phase 02:** **Universal Network Detection** classifying active and inactive host interfaces (Wi-Fi, Ethernet, VPN, Mobile Hotspot, Other private networks), tracking IPv4/IPv6/gateway/DNS telemetry, persisting SQLite `network_profiles`, and supporting explicit user environment labels (`Home`, `University`, `Office`, `Public`, `Corporate`) clearly separated from OS-detected facts.
+- **Phase 03:** **Network Discovery** performing user-confirmed, bounded local RFC1918 subnet discovery via Windows ARP/neighbor caches, conservative ICMP checks, and reverse DNS with persistent non-merging SQLite device inventory and scan history.
 
 ---
 
@@ -104,6 +105,12 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
   - `GET /api/v1/network/detection` — Universal classification, VPN status, active profiles, and change detection
   - `GET /api/v1/network/profiles` — Observed network environment profiles persisted in SQLite
   - `POST /api/v1/network/profiles/label` — Assign or clear manual environment labels (`Home`, `University`, `Office`, `Public`, `Corporate`)
+- **Network Discovery Endpoints (Phase 03):**
+  - `GET /api/v1/discovery/status` — Active local subnet scope, gateway status, live scan state, and device counts
+  - `POST /api/v1/discovery/scan` — User-confirmed bounded local subnet discovery scan
+  - `GET /api/v1/discovery/devices` — Persistent device inventory with search and status/role filtering
+  - `GET /api/v1/discovery/devices/{device_id}` — Single device telemetry and accuracy notes
+  - `GET /api/v1/discovery/history` — Historical discovery scan records
 - **OpenAPI Docs:** `http://127.0.0.1:8000/docs`
 
 ### 2. Frontend Setup (React + Vite)

@@ -4,6 +4,7 @@ import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import NetworkManager from './components/NetworkManager';
 import UniversalNetworkOverview from './components/UniversalNetworkOverview';
+import DeviceDiscovery from './components/DeviceDiscovery';
 import {
   FALLBACK_MODULES,
   fetchHealthStatus,
@@ -84,6 +85,8 @@ export default function App() {
           <NetworkManager />
         ) : activeView === 'universal-detection' ? (
           <UniversalNetworkOverview />
+        ) : activeView === 'discovery' ? (
+          <DeviceDiscovery />
         ) : (
           <Dashboard
             connectionState={connectionState}
