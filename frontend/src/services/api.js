@@ -267,6 +267,46 @@ export async function fetchDiscoveryStatus(signal) {
   return response.json();
 }
 
+export async function fetchNetworkVisibilityDiagnostics(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/diagnostics`, {
+    method: 'GET', headers: { Accept: 'application/json' }, signal,
+  });
+  if (!response.ok) throw new Error(await extractApiErrorMessage(response, 'Failed to load network diagnostics'));
+  return response.json();
+}
+
+export async function fetchRouterIntegrationStatus(signal) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/router/status`, {
+    method: 'GET', headers: { Accept: 'application/json' }, signal,
+  });
+  if (!response.ok) throw new Error(await extractApiErrorMessage(response, 'Failed to load router integration status'));
+  return response.json();
+}
+
+export async function configureRouterIntegration(config) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/router/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(config),
+  });
+  if (!response.ok) throw new Error(await extractApiErrorMessage(response, 'Router integration configuration failed'));
+  return response.json();
+}
+
+export async function investigateIp({ ipAddress, confirmAuthorizedLocalScan = false, persistObservation = true }) {
+  const response = await fetch(`${API_BASE_URL}/api/v1/discovery/investigate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      ip_address: ipAddress,
+      confirm_authorized_local_scan: Boolean(confirmAuthorizedLocalScan),
+      persist_observation: Boolean(persistObservation),
+    }),
+  });
+  if (!response.ok) throw new Error(await extractApiErrorMessage(response, 'IP investigation failed'));
+  return response.json();
+}
+
 export async function startDiscoveryScan({
   confirmAuthorizedLocalScan = false,
   maxProbeHosts = null,

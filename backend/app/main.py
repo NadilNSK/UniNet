@@ -21,6 +21,7 @@ from app.services.network_manager import (
     WindowsNetworkManagerService,
     redact_credentials,
 )
+from app.services.router_integration import RouterIntegrationService
 
 
 def create_app(
@@ -46,10 +47,19 @@ def create_app(
             dhcp_api_url=resolved_settings.dhcp_api_url,
             dhcp_api_token=dhcp_token,
         )
+        router_service = RouterIntegrationService(
+            db_path=resolved_settings.resolved_db_path,
+            env_adapter_type=resolved_settings.router_adapter_type,
+            env_api_url=resolved_settings.router_api_url,
+            env_api_token=resolved_settings.router_api_token,
+            env_leases_file=resolved_settings.router_leases_file,
+            env_verify_tls=resolved_settings.router_verify_tls,
+        )
         resolved_discovery_service = WindowsNetworkDiscoveryService(
             network_service=resolved_network_service,
             db_path=resolved_settings.resolved_db_path,
             name_resolution_service=name_service,
+            router_integration_service=router_service,
         )
 
     @asynccontextmanager
@@ -103,7 +113,20 @@ def create_app(
         for err in exc.errors():
             entry = dict(err)
             loc = tuple(str(part).lower() for part in entry.get("loc", ()))
-            if any(part in {"password", "passphrase", "secret"} for part in loc):
+            if any(
+                part
+                in {
+                    "password",
+                    "passphrase",
+                    "secret",
+                    "token",
+                    "api_token",
+                    "api_key",
+                    "api_url",
+                    "leases_file_path",
+                }
+                for part in loc
+            ):
                 entry["input"] = "[REDACTED]"
             if "ctx" in entry and isinstance(entry["ctx"], dict):
                 entry["ctx"] = {

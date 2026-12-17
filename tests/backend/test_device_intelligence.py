@@ -78,6 +78,8 @@ class FakePhase04CommandRunner:
             return CommandResult(0, self.arp_out)
         if args[:5] == ["netsh", "interface", "ipv4", "show", "neighbors"]:
             return CommandResult(0, "")
+        if args[:5] == ["netsh", "interface", "ipv6", "show", "neighbors"]:
+            return CommandResult(0, "")
         if args[0] == "ping":
             target = args[-1]
             if target in {"192.168.40.1", "192.168.40.20", "192.168.40.30"}:

@@ -37,6 +37,7 @@ from app.services.network_discovery import (
     is_locally_administered_mac,
     normalize_mac_address,
     parse_windows_arp_table,
+    parse_windows_ipv6_neighbors,
     validate_private_local_ipv4,
 )
 from app.services.network_manager import CommandResult, WindowsNetworkManagerService
@@ -135,6 +136,8 @@ class FakeDiscoveryCommandRunner:
             return CommandResult(0, self.arp_out)
         if args[:5] == ["netsh", "interface", "ipv4", "show", "neighbors"]:
             return CommandResult(0, self.neighbors_out)
+        if args[:5] == ["netsh", "interface", "ipv6", "show", "neighbors"]:
+            return CommandResult(0, "")
         if args[0] == "ping":
             target_ip = args[-1]
             self.pinged_ips.append(target_ip)
@@ -367,8 +370,9 @@ Interface: 192.168.10.10 --- 0x12
     assert new_dev_at_25["device_id"] != nas_id
     assert new_dev_at_25["ip_address"] == "192.168.10.25"
 
-    # MAC-less .12 did not respond in Scan 3 -> marked 'offline' in persistent inventory
-    assert by_id_3[macless_id]["status"] == "offline"
+    # Absence and ICMP timeout are not proof of offline status; preserve the record as historical/unknown.
+    assert by_id_3[macless_id]["status"] == "unknown"
+    assert by_id_3[macless_id]["is_historical"] is True
 
     # Database persistence check across a brand-new service instance
     fresh_net = WindowsNetworkManagerService(
@@ -602,3 +606,91 @@ def test_scan_continues_with_default_reverse_dns_when_hostnames_fail_and_persist
         assert hist_res.status_code == 200
         assert hist_res.json()["count"] == 1
         assert hist_res.json()["scans"][0]["status"] == "completed"
+
+
+def test_ipv6_neighbor_parser_correlates_valid_unicast_macs():
+    output = """
+Interface 18: Ethernet
+Internet Address                              Physical Address   Type
+--------------------------------------------  -----------------  -----------
+2001:db8::45                                  70-db-98-11-22-33  Reachable
+fe80::1234%18                                 70-db-98-11-22-33  Stale
+ff02::1                                       33-33-00-00-00-01  Permanent
+fe80::2%18                                    00-00-00-00-00-00  Unreachable
+"""
+    parsed = parse_windows_ipv6_neighbors(output, interface_name="Ethernet")
+    assert parsed == {"70:DB:98:11:22:33": ["2001:db8::45", "fe80::1234"]}
+
+
+def test_targeted_investigation_is_scoped_and_timeout_stays_unknown(discovery_env):
+    client, runner, _, _ = discovery_env
+    unconfirmed = client.post("/api/v1/discovery/investigate", json={"ip_address": "192.168.10.50"})
+    assert unconfirmed.status_code == 400
+    assert runner.pinged_ips == []
+
+    public = client.post("/api/v1/discovery/investigate", json={
+        "ip_address": "8.8.8.8", "confirm_authorized_local_scan": True,
+    })
+    assert public.status_code == 403
+    assert runner.pinged_ips == []
+
+    result = client.post("/api/v1/discovery/investigate", json={
+        "ip_address": "192.168.10.50", "confirm_authorized_local_scan": True,
+    })
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["in_scope"] is True
+    assert body["status"] == "unknown"
+    assert "does not mean the target is offline" in next(
+        check["detail"] for check in body["checks"] if check["check"] == "ICMP"
+    )
+    assert body["mac_address"] is None
+
+    scan = client.post("/api/v1/discovery/scan", json={
+        "confirm_authorized_local_scan": True, "max_probe_hosts": 4,
+    })
+    assert scan.status_code == 200
+    local_record = next(d for d in scan.json()["devices"] if d["is_local_host"])
+    before_count = scan.json()["counts"]["total"]
+    local_inv = client.post("/api/v1/discovery/investigate", json={
+        "ip_address": "192.168.10.10", "confirm_authorized_local_scan": True,
+    })
+    assert local_inv.status_code == 200, local_inv.text
+    assert local_inv.json()["known_device_id"] == local_record["device_id"]
+    assert local_inv.json()["mac_address"] == "AA:BB:CC:00:00:01"
+    assert client.get("/api/v1/discovery/devices").json()["counts"]["total"] == before_count
+
+
+def test_router_configuration_diagnostics_and_relationship_graph(discovery_env):
+    client, _, _, _ = discovery_env
+    status = client.get("/api/v1/discovery/router/status")
+    assert status.status_code == 200
+    assert status.json()["message"] == "Router integration is not configured."
+
+    unauthorized = client.post("/api/v1/discovery/router/config", json={
+        "enabled": True, "adapter_type": "rest_json", "api_url": "http://192.168.10.1/api/clients",
+    })
+    assert unauthorized.status_code == 400
+    public = client.post("/api/v1/discovery/router/config", json={
+        "enabled": True, "confirm_authorized_access": True,
+        "adapter_type": "rest_json", "api_url": "https://8.8.8.8/api/clients",
+    })
+    assert public.status_code == 400
+
+    scan = client.post("/api/v1/discovery/scan", json={
+        "confirm_authorized_local_scan": True, "max_probe_hosts": 4,
+    })
+    assert scan.status_code == 200, scan.text
+    assert "historical" in scan.json()["classification_counts"]
+    diag = client.get("/api/v1/discovery/diagnostics")
+    assert diag.status_code == 200, diag.text
+    diag_body = diag.json()
+    assert diag_body["network"]["network_cidr"] == "192.168.10.0/24"
+    assert any(c["key"] == "ipv6_neighbor_cache" for c in diag_body["capabilities"])
+    isolation = next(x for x in diag_body["limitations"] if x["key"] == "client_isolation")
+    assert isolation["indicated"] is None
+
+    graph = client.get("/api/v1/discovery/relationships")
+    assert graph.status_code == 200, graph.text
+    assert graph.json()["network_profile_id"]
+    assert any(edge["relationship_type"] == "SAME_OBSERVED_SUBNET" for edge in graph.json()["edges"])

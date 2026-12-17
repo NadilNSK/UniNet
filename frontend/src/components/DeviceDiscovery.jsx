@@ -5,6 +5,10 @@ import {
   fetchDiscoveredDevices,
   fetchDiscoveryHistory,
   fetchDiscoveryStatus,
+  fetchNetworkVisibilityDiagnostics,
+  fetchRouterIntegrationStatus,
+  configureRouterIntegration,
+  investigateIp,
   resolveDeviceName,
   saveCustomDeviceName,
   startDiscoveryScan,
@@ -16,7 +20,24 @@ const SOURCE_LABELS = {
   arp_cache: 'ARP TABLE',
   neighbor_cache: 'NEIGHBOR CACHE',
   icmp_probe: 'ICMP ECHO',
+  ipv6_neighbor_cache: 'IPv6 NEIGHBOR',
+  router_client_list: 'ROUTER CLIENT LIST',
+  targeted_investigation: 'TARGETED CHECK',
 };
+
+const CLASSIFICATION_STYLES = {
+  LIVE_OBSERVED: 'border-noc-green/50 bg-noc-green/15 text-noc-green',
+  ICMP_VERIFIED: 'border-noc-blue/50 bg-noc-blue/15 text-noc-blue',
+  CACHE_ONLY: 'border-noc-muted/40 bg-noc-card text-noc-muted',
+  ROUTER_REPORTED: 'border-noc-green/40 bg-noc-green/10 text-noc-white',
+  HISTORICAL: 'border-noc-red/40 bg-noc-red/10 text-noc-red',
+  MANUALLY_IDENTIFIED: 'border-noc-blue/40 bg-noc-blue/10 text-noc-white',
+};
+
+function ClassificationBadge({ value }) {
+  if (!value) return null;
+  return <span className={`font-mono text-[10px] uppercase px-1.5 py-0.5 rounded border ${CLASSIFICATION_STYLES[value] || 'border-noc-muted/30 text-noc-muted'}`}>{value.replaceAll('_', ' ')}</span>;
+}
 
 const NAME_SOURCE_STYLES = {
   Manual: 'border-noc-green/50 bg-noc-green/15 text-noc-green',
@@ -87,6 +108,18 @@ export default function DeviceDiscovery() {
     unknown: 0,
   });
   const [history, setHistory] = useState([]);
+  const [diagnostics, setDiagnostics] = useState(null);
+  const [routerStatus, setRouterStatus] = useState(null);
+  const [inventoryFilter, setInventoryFilter] = useState('all');
+  const [investigationIp, setInvestigationIp] = useState('');
+  const [investigation, setInvestigation] = useState(null);
+  const [investigating, setInvestigating] = useState(false);
+  const [confirmedInvestigation, setConfirmedInvestigation] = useState(false);
+  const [routerAuthorized, setRouterAuthorized] = useState(false);
+  const [savingRouterConfig, setSavingRouterConfig] = useState(false);
+  const [routerConfig, setRouterConfig] = useState({
+    adapter_type: 'rest_json', display_name: '', api_url: '', leases_file_path: '', api_token: '', verify_tls: true,
+  });
 
   const [isLoading, setIsLoading] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
@@ -138,6 +171,13 @@ export default function DeviceDiscovery() {
           statusRes?.counts || { total: 0, online: 0, offline: 0, unknown: 0 }
       );
       setHistory(histRes?.scans || []);
+      const [diagResult, routerResult] = await Promise.allSettled([
+        fetchNetworkVisibilityDiagnostics(signal),
+        fetchRouterIntegrationStatus(signal),
+      ]);
+      if (diagResult.status === 'fulfilled') setDiagnostics(diagResult.value);
+      if (routerResult.status === 'fulfilled') setRouterStatus(routerResult.value);
+      else if (statusRes?.router_integration) setRouterStatus(statusRes.router_integration);
     } catch (error) {
       if (error?.name === 'AbortError') {
         return;
@@ -146,6 +186,8 @@ export default function DeviceDiscovery() {
         type: 'error',
         message: error?.message || 'Unable to load local network discovery workspace.',
       });
+      setDiagnostics(null);
+      if (statusData?.router_integration) setRouterStatus(statusData.router_integration);
     } finally {
       setIsLoading(false);
     }
@@ -170,7 +212,7 @@ export default function DeviceDiscovery() {
     setIsScanning(true);
     setFeedback(null);
     setScanStageText(
-      'Inspecting Windows ARP/neighbor caches, bounded ICMP probes, and multi-source name resolution...'
+      'Combining ARP, IPv4/IPv6 neighbor caches, bounded ICMP, router data, and local name sources...'
     );
 
     try {
@@ -188,6 +230,8 @@ export default function DeviceDiscovery() {
         gateway: scanRes.gateway,
         last_scan: scanRes.scan,
         counts: scanRes.counts,
+        classification_counts: scanRes.classification_counts,
+        router_integration: prev?.router_integration,
       }));
 
       const histRes = await fetchDiscoveryHistory({
@@ -195,6 +239,11 @@ export default function DeviceDiscovery() {
         limit: 8,
       });
       setHistory(histRes?.scans || []);
+      const [diagResult, routerResult] = await Promise.allSettled([
+        fetchNetworkVisibilityDiagnostics(), fetchRouterIntegrationStatus(),
+      ]);
+      if (diagResult.status === 'fulfilled') setDiagnostics(diagResult.value);
+      if (routerResult.status === 'fulfilled') setRouterStatus(routerResult.value);
 
       setFeedback({
         type: 'success',
@@ -208,6 +257,54 @@ export default function DeviceDiscovery() {
     } finally {
       setIsScanning(false);
       setScanStageText('');
+    }
+  };
+
+  const handleInvestigateIp = async (event) => {
+    event.preventDefault();
+    if (!confirmedInvestigation) {
+      setFeedback({ type: 'error', message: 'Confirm authorization before sending a targeted local network check.' });
+      return;
+    }
+    setInvestigating(true);
+    setFeedback(null);
+    try {
+      const result = await investigateIp({ ipAddress: investigationIp, confirmAuthorizedLocalScan: true });
+      setInvestigation(result);
+      await loadWorkspace();
+    } catch (error) {
+      setFeedback({ type: 'error', message: error?.message || 'IP investigation failed.' });
+    } finally {
+      setInvestigating(false);
+    }
+  };
+
+  const handleSaveRouterConfig = async (event) => {
+    event.preventDefault();
+    if (!routerAuthorized) {
+      setFeedback({ type: 'error', message: 'Confirm that you are authorized to access this router/AP client list.' });
+      return;
+    }
+    setSavingRouterConfig(true);
+    setFeedback(null);
+    try {
+      const response = await configureRouterIntegration({
+        ...routerConfig,
+        enabled: true,
+        confirm_authorized_access: true,
+        api_url: routerConfig.api_url || null,
+        leases_file_path: routerConfig.leases_file_path || null,
+        api_token: routerConfig.api_token || null,
+      });
+      setRouterStatus(response.status);
+      setRouterConfig((prev) => ({ ...prev, api_token: '' }));
+      setFeedback({ type: response.status?.status === 'error' ? 'error' : 'success', message: response.status?.message || response.message });
+      const [diagResult] = await Promise.allSettled([fetchNetworkVisibilityDiagnostics()]);
+      if (diagResult.status === 'fulfilled') setDiagnostics(diagResult.value);
+    } catch (error) {
+      setFeedback({ type: 'error', message: error?.message || 'Router integration configuration failed.' });
+    } finally {
+      setSavingRouterConfig(false);
     }
   };
 
@@ -338,6 +435,10 @@ export default function DeviceDiscovery() {
       if (roleFilter === 'peer' && (dev.is_gateway || dev.is_local_host)) {
         return false;
       }
+      if (inventoryFilter === 'new' && !dev.is_newly_discovered) return false;
+      if (inventoryFilter === 'router' && !(dev.source_classifications || []).includes('ROUTER_REPORTED')) return false;
+      if (inventoryFilter === 'cache' && dev.detection_classification !== 'CACHE_ONLY') return false;
+      if (inventoryFilter === 'historical' && !dev.is_historical) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const matchIp = dev.ip_address?.toLowerCase().includes(q);
@@ -359,7 +460,7 @@ export default function DeviceDiscovery() {
       }
       return true;
     });
-  }, [devices, statusFilter, roleFilter, searchQuery]);
+  }, [devices, statusFilter, roleFilter, inventoryFilter, searchQuery]);
 
   const scope = statusData?.scope || {};
   const gateway = statusData?.gateway || {};
@@ -579,7 +680,7 @@ export default function DeviceDiscovery() {
             disabled={!scope.eligible || !confirmedAuthorization || isScanning}
             className="px-5 py-2.5 rounded bg-noc-green/15 hover:bg-noc-green/25 border border-noc-green/50 font-mono text-xs font-semibold text-noc-green shadow-glow-green transition-colors disabled:opacity-40 disabled:shadow-none cursor-pointer"
           >
-            {isScanning ? 'SCAN IN PROGRESS...' : 'START DISCOVERY'}
+            {isScanning ? 'ENHANCED SCAN IN PROGRESS...' : 'ENHANCED SCAN'}
           </button>
         </div>
 
@@ -611,6 +712,101 @@ export default function DeviceDiscovery() {
             ))}
           </div>
         )}
+      </section>
+
+      <section className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div data-testid="router-integration-card" className="bg-noc-card/90 border border-noc-muted/20 rounded-lg p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="font-display text-sm font-bold uppercase tracking-wider text-noc-white">Router / AP Integration</h3>
+              <p className="font-mono text-[11px] text-noc-muted mt-1">Authorized client list and DHCP lease sources</p>
+            </div>
+            <span className={`font-mono text-[10px] uppercase px-2 py-1 rounded border ${routerStatus?.status === 'connected' ? 'border-noc-green/40 text-noc-green' : 'border-noc-muted/30 text-noc-muted'}`}>
+              {routerStatus?.status || 'checking'}
+            </span>
+          </div>
+          <p className="text-xs text-noc-white" data-testid="router-integration-message">
+            {routerStatus?.message || statusData?.router_integration?.message || 'Router integration is not configured.'}
+          </p>
+          {routerStatus?.error_detail && <p className="font-mono text-[11px] text-noc-red">{routerStatus.error_detail}</p>}
+          <form onSubmit={handleSaveRouterConfig} className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-noc-muted/15 pt-3">
+            <label className="text-[11px] text-noc-muted">Adapter
+              <select aria-label="Router adapter" value={routerConfig.adapter_type} onChange={(e) => setRouterConfig((p) => ({ ...p, adapter_type: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded bg-noc-bg border border-noc-muted/30 text-noc-white font-mono text-xs">
+                <option value="rest_json">Documented REST JSON</option>
+                <option value="mikrotik_rest">MikroTik RouterOS REST</option>
+                <option value="dhcp_json_file">DHCP JSON lease export</option>
+                <option value="dnsmasq_leases">dnsmasq lease file</option>
+              </select>
+            </label>
+            <label className="text-[11px] text-noc-muted">Display name
+              <input aria-label="Router display name" value={routerConfig.display_name} onChange={(e) => setRouterConfig((p) => ({ ...p, display_name: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded bg-noc-bg border border-noc-muted/30 text-noc-white font-mono text-xs" />
+            </label>
+            {['rest_json', 'mikrotik_rest'].includes(routerConfig.adapter_type) ? <>
+              <label className="text-[11px] text-noc-muted sm:col-span-2">Documented client-list API URL
+                <input aria-label="Router API URL" type="url" value={routerConfig.api_url} onChange={(e) => setRouterConfig((p) => ({ ...p, api_url: e.target.value }))} placeholder="https://192.168.1.1/api/clients" className="mt-1 w-full px-2 py-1.5 rounded bg-noc-bg border border-noc-muted/30 text-noc-white font-mono text-xs" />
+              </label>
+              <label className="text-[11px] text-noc-muted sm:col-span-2">API token or user:password
+                <input aria-label="Router API token" type="password" autoComplete="new-password" value={routerConfig.api_token} onChange={(e) => setRouterConfig((p) => ({ ...p, api_token: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded bg-noc-bg border border-noc-muted/30 text-noc-white font-mono text-xs" />
+              </label>
+              <label className="flex items-center gap-2 text-[11px] text-noc-muted sm:col-span-2"><input type="checkbox" checked={routerConfig.verify_tls} onChange={(e) => setRouterConfig((p) => ({ ...p, verify_tls: e.target.checked }))} className="accent-noc-blue" /> Verify TLS certificates</label>
+            </> : <label className="text-[11px] text-noc-muted sm:col-span-2">Authorized lease file path
+              <input aria-label="Router lease file path" value={routerConfig.leases_file_path} onChange={(e) => setRouterConfig((p) => ({ ...p, leases_file_path: e.target.value }))} placeholder="C:\\path\\to\\dnsmasq.leases" className="mt-1 w-full px-2 py-1.5 rounded bg-noc-bg border border-noc-muted/30 text-noc-white font-mono text-xs" />
+            </label>}
+            <label className="flex items-start gap-2 text-[11px] text-noc-muted sm:col-span-2"><input type="checkbox" checked={routerAuthorized} onChange={(e) => setRouterAuthorized(e.target.checked)} className="mt-0.5 accent-noc-blue" />I am authorized to access this router/AP client list or lease export.</label>
+            <button type="submit" disabled={savingRouterConfig} className="sm:col-span-2 justify-self-start px-3 py-2 rounded bg-noc-blue/15 border border-noc-blue/40 font-mono text-xs text-noc-blue disabled:opacity-50">{savingRouterConfig ? 'CHECKING INTEGRATION...' : 'SAVE & CHECK INTEGRATION'}</button>
+            <p className="sm:col-span-2 text-[10px] text-noc-muted">Tokens stay in process memory and are never returned. UniNet does not guess credentials or scrape router administration pages.</p>
+          </form>
+        </div>
+
+        <div data-testid="network-visibility-diagnostics" className="bg-noc-card/90 border border-noc-muted/20 rounded-lg p-5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-noc-white">Network Visibility Diagnostics</h3>
+            <span className="font-mono text-[10px] text-noc-muted">{diagnostics?.timestamp || 'Not checked'}</span>
+          </div>
+          {diagnostics ? <>
+            <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+              <div><span className="text-noc-muted">Network:</span> <span className="text-noc-white">{diagnostics.network?.ssid || diagnostics.network?.interface_type || 'Unavailable'}</span></div>
+              <div><span className="text-noc-muted">Interface:</span> <span className="text-noc-white">{diagnostics.network?.interface_name || 'Unavailable'}</span></div>
+              <div><span className="text-noc-muted">IPv4 / CIDR:</span> <span className="text-noc-white">{diagnostics.network?.local_ipv4 || 'Unavailable'} / {diagnostics.network?.network_cidr || 'Unavailable'}</span></div>
+              <div><span className="text-noc-muted">Gateway:</span> <span className="text-noc-white">{diagnostics.network?.default_gateway || 'Unavailable'}</span></div>
+              <div className="col-span-2"><span className="text-noc-muted">IPv6:</span> <span className="text-noc-white">{diagnostics.network?.local_ipv6_addresses?.join(', ') || 'Unavailable'}</span></div>
+              <div className="col-span-2"><span className="text-noc-muted">DNS:</span> <span className="text-noc-white">{diagnostics.network?.dns_servers?.join(', ') || 'Unavailable'}</span></div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto">
+              {(diagnostics.capabilities || []).map((item) => <div key={item.key} className="bg-noc-dark/70 rounded px-2.5 py-2 font-mono text-[10px]">
+                <div className="flex justify-between gap-2"><span className="text-noc-white">{item.label}</span><span className={item.available === false ? 'text-noc-red' : item.available === true ? 'text-noc-green' : 'text-noc-muted'}>{item.result}</span></div>
+                <p className="text-noc-muted mt-1">{item.evidence} · {item.origin} · {item.confidence}</p>
+              </div>)}
+            </div>
+            <div className="space-y-1 border-t border-noc-muted/15 pt-2">
+              {(diagnostics.limitations || []).map((item) => <p key={item.key} className="text-[10px] text-noc-muted"><strong className="text-noc-blue">{item.label}:</strong> {item.result}</p>)}
+            </div>
+          </> : <p className="text-xs text-noc-muted">Diagnostics are unavailable until the Windows network service returns current observations.</p>}
+        </div>
+      </section>
+
+      <section data-testid="ip-investigation-panel" className="bg-noc-card/90 border border-noc-blue/25 rounded-lg p-5 space-y-3">
+        <div>
+          <h3 className="font-display text-sm font-bold uppercase tracking-wider text-noc-white">Investigate IP</h3>
+          <p className="font-mono text-[11px] text-noc-muted mt-1">One IPv4 target within the active subnet; no port scanning.</p>
+        </div>
+        <form onSubmit={handleInvestigateIp} className="flex flex-wrap items-center gap-2.5">
+          <input aria-label="IP address to investigate" data-testid="investigate-ip-input" type="text" inputMode="decimal" value={investigationIp} onChange={(e) => setInvestigationIp(e.target.value)} placeholder={scope.local_ipv4 ? '192.168.1.25' : 'Active local IPv4'} className="w-52 px-3 py-2 rounded bg-noc-bg border border-noc-muted/30 text-noc-white font-mono text-xs" />
+          <label className="flex items-center gap-2 text-[11px] text-noc-muted"><input type="checkbox" checked={confirmedInvestigation} onChange={(e) => setConfirmedInvestigation(e.target.checked)} className="accent-noc-blue" />I am authorized to check this IP on {scope.subnet_cidr || 'the active subnet'}.</label>
+          <button type="submit" data-testid="investigate-ip-button" disabled={!confirmedInvestigation || !investigationIp || investigating || !scope.eligible} className="px-3 py-2 rounded bg-noc-blue/15 border border-noc-blue/40 font-mono text-xs text-noc-blue disabled:opacity-40">{investigating ? 'INVESTIGATING...' : 'INVESTIGATE IP'}</button>
+        </form>
+        {investigation && <div data-testid="investigation-result" className="bg-noc-dark/70 border border-noc-muted/20 rounded p-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-2"><strong className="font-mono text-sm text-noc-white">{investigation.target_ip}</strong><StatusBadge status={investigation.status} />{(investigation.source_classifications || []).map((value) => <ClassificationBadge key={value} value={value} />)}</div>
+          <p className="text-xs text-noc-muted">{investigation.status_explanation}</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono text-noc-muted">
+            <p>MAC: <span className="text-noc-white">{investigation.mac_address || 'Unavailable'}</span> · Hostname: <span className="text-noc-white">{investigation.hostname || 'Unavailable'}</span></p>
+            <p>Sources: <span className="text-noc-white">{investigation.detection_sources?.join(', ') || 'None'}</span></p>
+            <p>Last observation: <span className="text-noc-white">{investigation.last_observation_at || 'No current observation'}</span></p>
+            <p>Failed checks: <span className="text-noc-white">{investigation.failed_checks?.join(', ') || 'None'}</span></p>
+          </div>
+          {(investigation.visibility_limitations || []).map((line) => <p key={line} className="text-[10px] text-noc-muted">{line}</p>)}
+          {(investigation.suggested_next_steps || []).map((line) => <p key={line} className="text-[10px] text-noc-blue">Next: {line}</p>)}
+        </div>}
       </section>
 
       {/* Summary Counts, Search, & Filter Toolbar */}
@@ -680,6 +876,19 @@ export default function DeviceDiscovery() {
             >
               GATEWAY ONLY
             </button>
+            <select
+              aria-label="Device source filter"
+              data-testid="device-source-filter"
+              value={inventoryFilter}
+              onChange={(e) => setInventoryFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded bg-noc-dark border border-noc-muted/25 font-mono text-[11px] text-noc-white"
+            >
+              <option value="all">ALL DEVICES</option>
+              <option value="new">NEWLY DISCOVERED</option>
+              <option value="router">ROUTER REPORTED</option>
+              <option value="cache">CACHE ONLY</option>
+              <option value="historical">HISTORICAL</option>
+            </select>
           </div>
 
           <div className="w-full sm:w-72">
@@ -755,6 +964,8 @@ export default function DeviceDiscovery() {
                               THIS HOST
                             </span>
                           )}
+                          {dev.is_historical && <ClassificationBadge value="HISTORICAL" />}
+                          {dev.is_newly_discovered && <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded border border-noc-green/40 bg-noc-green/10 text-noc-green">NEW</span>}
                         </div>
                         {dev.previous_ip && (
                           <span className="block font-mono text-[10px] text-noc-muted mt-0.5">
@@ -874,6 +1085,13 @@ export default function DeviceDiscovery() {
                             <DiscoverySourceBadge key={src} source={src} />
                           ))}
                         </div>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {(dev.source_classifications || [dev.detection_classification]).filter(Boolean).map((sourceClass) => (
+                            <ClassificationBadge key={sourceClass} value={sourceClass} />
+                          ))}
+                        </div>
+                        {dev.device_type && <span className="block mt-1 font-mono text-[10px] text-noc-blue">{dev.device_type} · {dev.device_type_origin}</span>}
+                        {dev.relationships?.length > 0 && <span className="block mt-1 font-mono text-[10px] text-noc-muted">{dev.relationships.slice(0, 2).map((rel) => rel.label).join(' · ')}</span>}
                       </td>
 
                       {/* Timestamps */}

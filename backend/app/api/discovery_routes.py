@@ -19,9 +19,18 @@ from app.schemas.discovery import (
     DiscoveryScanRequest,
     DiscoveryScanResponse,
     DiscoveryStatusResponse,
+    RouterIntegrationConfigRequest,
+    RouterIntegrationConfigResponse,
+    RouterIntegrationStatusResponse,
+    TargetedIpInvestigationRequest,
+    TargetedIpInvestigationResponse,
+    NetworkVisibilityDiagnosticsResponse,
+    NetworkRelationshipGraphResponse,
 )
 from app.services.device_intelligence import DeviceNameResolutionService
 from app.services.network_discovery import WindowsNetworkDiscoveryService
+from app.services.router_integration import RouterIntegrationService
+from app.services.network_manager import utc_now_iso
 
 router = APIRouter(prefix="/api/v1/discovery", tags=["Network Discovery & Device Intelligence"])
 
@@ -43,13 +52,74 @@ def get_discovery_service(request: Request) -> WindowsNetworkDiscoveryService:
             dhcp_api_url=settings.dhcp_api_url if settings else None,
             dhcp_api_token=dhcp_token,
         )
+        router_service = RouterIntegrationService(
+            db_path=db_path,
+            env_adapter_type=settings.router_adapter_type if settings else None,
+            env_api_url=settings.router_api_url if settings else None,
+            env_api_token=settings.router_api_token if settings else None,
+            env_leases_file=settings.router_leases_file if settings else None,
+            env_verify_tls=settings.router_verify_tls if settings else True,
+        )
         service = WindowsNetworkDiscoveryService(
             network_service=net_service,
             db_path=db_path,
             name_resolution_service=name_service,
+            router_integration_service=router_service,
         )
         request.app.state.discovery_service = service
     return service
+
+
+@router.get("/router/status", response_model=RouterIntegrationStatusResponse)
+def get_router_integration_status(
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> RouterIntegrationStatusResponse:
+    """Return authorized router integration state without exposing credentials."""
+    return service.get_router_integration_status()
+
+
+@router.post("/router/config", response_model=RouterIntegrationConfigResponse)
+def configure_router_integration(
+    payload: RouterIntegrationConfigRequest,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> RouterIntegrationConfigResponse:
+    """Configure an explicitly authorized client-list API or lease file."""
+    status = service.configure_router_integration(payload)
+    return RouterIntegrationConfigResponse(
+        success=status.status != "error",
+        message=status.message,
+        status=status,
+        timestamp=utc_now_iso(),
+    )
+
+
+@router.post("/investigate", response_model=TargetedIpInvestigationResponse)
+def investigate_ip(
+    payload: TargetedIpInvestigationRequest,
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> TargetedIpInvestigationResponse:
+    """Investigate one user-selected address within the active authorized subnet."""
+    return service.investigate_ip(
+        ip_address=payload.ip_address,
+        confirm_authorized_local_scan=payload.confirm_authorized_local_scan,
+        persist_observation=payload.persist_observation,
+    )
+
+
+@router.get("/diagnostics", response_model=NetworkVisibilityDiagnosticsResponse)
+def get_network_visibility_diagnostics(
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> NetworkVisibilityDiagnosticsResponse:
+    """Return evidence-backed network visibility and discovery capability diagnostics."""
+    return service.get_network_visibility_diagnostics()
+
+
+@router.get("/relationships", response_model=NetworkRelationshipGraphResponse)
+def get_network_relationships(
+    service: WindowsNetworkDiscoveryService = Depends(get_discovery_service),
+) -> NetworkRelationshipGraphResponse:
+    """Return Phase 05-ready network relationship nodes and evidence-backed edges."""
+    return service.get_network_relationship_graph()
 
 
 @router.get("/status", response_model=DiscoveryStatusResponse)

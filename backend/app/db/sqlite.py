@@ -403,8 +403,16 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
             network_profile_id TEXT NOT NULL,
             ip_address TEXT NOT NULL,
             previous_ip TEXT,
+            ipv6_address TEXT,
+            historical_ips_json TEXT NOT NULL DEFAULT '[]',
             mac_address TEXT,
             is_randomized_mac INTEGER NOT NULL DEFAULT 0,
+            manufacturer TEXT,
+            manufacturer_origin TEXT NOT NULL DEFAULT 'unavailable',
+            device_type TEXT,
+            device_type_origin TEXT NOT NULL DEFAULT 'unavailable',
+            operating_system TEXT,
+            os_origin TEXT NOT NULL DEFAULT 'unavailable',
             hostname TEXT,
             detected_hostname TEXT,
             hostname_source TEXT,
@@ -420,6 +428,11 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
             gateway_detection_source TEXT,
             discovery_source TEXT NOT NULL,
             discovery_sources_json TEXT NOT NULL DEFAULT '[]',
+            detection_classification TEXT NOT NULL DEFAULT 'HISTORICAL',
+            source_classifications_json TEXT NOT NULL DEFAULT '[]',
+            confidence TEXT NOT NULL DEFAULT 'medium',
+            is_newly_discovered INTEGER NOT NULL DEFAULT 0,
+            router_metadata_json TEXT NOT NULL DEFAULT '{}',
             status TEXT NOT NULL,
             first_seen_at TEXT NOT NULL,
             last_seen_at TEXT NOT NULL,
@@ -448,10 +461,20 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
             unknown_count INTEGER NOT NULL DEFAULT 0,
             warnings_json TEXT NOT NULL DEFAULT '[]'
         );
+        CREATE TABLE IF NOT EXISTS router_integration_settings (
+            config_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            adapter_type TEXT NOT NULL DEFAULT 'rest_json',
+            display_name TEXT,
+            api_url TEXT,
+            leases_file_path TEXT,
+            verify_tls INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        );
         """
     )
 
-    # Idempotent Phase 04 migration preserving pre-existing Phase 03 device records
+    # Idempotent Phase 04 + Phase 03.1 migrations preserving all historical device records
     existing_cols = {
         row[1]
         for row in connection.execute(
@@ -468,15 +491,16 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
         ("name_candidates_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("resolution_attempts_json", "TEXT NOT NULL DEFAULT '[]'"),
     ]
-    migrated = False
+    migrated_phase04 = False
     for col_name, col_def in phase04_migrations:
         if col_name not in existing_cols:
             connection.execute(
                 f"ALTER TABLE discovered_devices ADD COLUMN {col_name} {col_def};"
             )
-            migrated = True
+            existing_cols.add(col_name)
+            migrated_phase04 = True
 
-    if migrated:
+    if migrated_phase04:
         connection.execute(
             """
             UPDATE discovered_devices
@@ -495,6 +519,112 @@ def _ensure_discovery_tables(connection: sqlite3.Connection) -> None:
             """
         )
 
+    phase03_1_migrations = [
+        ("ipv6_address", "TEXT"),
+        ("historical_ips_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("manufacturer", "TEXT"),
+        ("manufacturer_origin", "TEXT NOT NULL DEFAULT 'unavailable'"),
+        ("device_type", "TEXT"),
+        ("device_type_origin", "TEXT NOT NULL DEFAULT 'unavailable'"),
+        ("operating_system", "TEXT"),
+        ("os_origin", "TEXT NOT NULL DEFAULT 'unavailable'"),
+        ("detection_classification", "TEXT NOT NULL DEFAULT 'HISTORICAL'"),
+        ("source_classifications_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("confidence", "TEXT NOT NULL DEFAULT 'medium'"),
+        ("is_newly_discovered", "INTEGER NOT NULL DEFAULT 0"),
+        ("router_metadata_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ]
+    migrated_phase03_1 = False
+    for col_name, col_def in phase03_1_migrations:
+        if col_name not in existing_cols:
+            connection.execute(
+                f"ALTER TABLE discovered_devices ADD COLUMN {col_name} {col_def};"
+            )
+            existing_cols.add(col_name)
+            migrated_phase03_1 = True
+
+    if migrated_phase03_1:
+        legacy_rows = connection.execute(
+            """
+            SELECT
+                device_id,
+                ip_address,
+                previous_ip,
+                custom_device_name,
+                is_gateway,
+                is_local_host,
+                discovery_source,
+                status
+            FROM discovered_devices;
+            """
+        ).fetchall()
+        for lr in legacy_rows:
+            dev_id = lr[0]
+            curr_ip = lr[1]
+            prev_ip = lr[2]
+            cust_name = lr[3]
+            is_gw = bool(lr[4])
+            is_local = bool(lr[5])
+            disc_src = lr[6] or ""
+            st = lr[7] or "unknown"
+
+            hist_ips = [prev_ip] if (prev_ip and prev_ip != curr_ip) else []
+            if st == "offline":
+                det_class = "HISTORICAL"
+                classes = ["HISTORICAL"]
+                conf = "low"
+            elif st == "online":
+                if "ICMP" in disc_src or "+ICMP" in disc_src:
+                    det_class = "ICMP_VERIFIED"
+                    classes = ["ICMP_VERIFIED", "LIVE_OBSERVED"]
+                else:
+                    det_class = "LIVE_OBSERVED"
+                    classes = ["LIVE_OBSERVED"]
+                conf = "high"
+            else:
+                det_class = "CACHE_ONLY"
+                classes = ["CACHE_ONLY"]
+                conf = "medium"
+
+            if cust_name and "MANUALLY_IDENTIFIED" not in classes:
+                classes.append("MANUALLY_IDENTIFIED")
+
+            dev_type = None
+            dev_type_origin = "unavailable"
+            if is_gw:
+                dev_type = "Router / Gateway"
+                dev_type_origin = "detected"
+            elif is_local:
+                dev_type = "Local Host Computer"
+                dev_type_origin = "detected"
+
+            connection.execute(
+                """
+                UPDATE discovered_devices
+                SET
+                    historical_ips_json = ?,
+                    detection_classification = ?,
+                    source_classifications_json = ?,
+                    confidence = ?,
+                    device_type = COALESCE(device_type, ?),
+                    device_type_origin = CASE
+                        WHEN device_type IS NOT NULL THEN device_type_origin
+                        ELSE ?
+                    END
+                WHERE device_id = ?;
+                """,
+                (
+                    json.dumps(hist_ips),
+                    det_class,
+                    json.dumps(classes),
+                    conf,
+                    dev_type,
+                    dev_type_origin,
+                    dev_id,
+                ),
+            )
+        connection.commit()
+
 
 def _safe_json_list(raw_val: str | None) -> list:
     if not raw_val:
@@ -504,6 +634,16 @@ def _safe_json_list(raw_val: str | None) -> list:
         return parsed if isinstance(parsed, list) else []
     except (json.JSONDecodeError, TypeError):
         return []
+
+
+def _safe_json_dict(raw_val: str | None) -> dict:
+    if not raw_val:
+        return {}
+    try:
+        parsed = json.loads(raw_val)
+        return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}
 
 
 def _deserialize_device_row(row: sqlite3.Row) -> dict:
@@ -519,6 +659,27 @@ def _deserialize_device_row(row: sqlite3.Row) -> dict:
     )
     data["resolution_attempts"] = _safe_json_list(
         data.pop("resolution_attempts_json", "[]")
+    )
+    hist_ips = [
+        str(ip)
+        for ip in _safe_json_list(data.pop("historical_ips_json", "[]"))
+        if ip and str(ip) != data.get("ip_address")
+    ]
+    if (
+        data.get("previous_ip")
+        and data["previous_ip"] != data.get("ip_address")
+        and data["previous_ip"] not in hist_ips
+    ):
+        hist_ips.insert(0, data["previous_ip"])
+    data["historical_ips"] = hist_ips
+
+    raw_classifications = [
+        str(c)
+        for c in _safe_json_list(data.pop("source_classifications_json", "[]"))
+        if c
+    ]
+    data["router_metadata"] = _safe_json_dict(
+        data.pop("router_metadata_json", "{}")
     )
 
     detected_host = data.get("detected_hostname") or data.get("hostname")
@@ -540,6 +701,51 @@ def _deserialize_device_row(row: sqlite3.Row) -> dict:
     data["is_randomized_mac"] = bool(data.get("is_randomized_mac"))
     data["is_gateway"] = bool(data.get("is_gateway"))
     data["is_local_host"] = bool(data.get("is_local_host"))
+    data["is_newly_discovered"] = bool(data.get("is_newly_discovered"))
+
+    status = data.get("status") or "unknown"
+    det_class = data.get("detection_classification") or ""
+    if status == "offline":
+        det_class = "HISTORICAL"
+    elif not det_class:
+        det_class = "ICMP_VERIFIED" if status == "online" else "CACHE_ONLY"
+
+    # Historical means not observed in the current scan, not known offline.
+    if det_class == "HISTORICAL":
+        status = "unknown"
+        data["status"] = "unknown"
+
+    data["detection_classification"] = det_class
+    data["is_historical"] = det_class == "HISTORICAL"
+
+    if det_class not in raw_classifications:
+        raw_classifications.insert(0, det_class)
+    if det_class == "HISTORICAL":
+        raw_classifications = [
+            c
+            for c in raw_classifications
+            if c not in {"LIVE_OBSERVED", "ICMP_VERIFIED"}
+        ]
+        if "HISTORICAL" not in raw_classifications:
+            raw_classifications.insert(0, "HISTORICAL")
+
+    if custom_name:
+        if "MANUALLY_IDENTIFIED" not in raw_classifications:
+            raw_classifications.append("MANUALLY_IDENTIFIED")
+    else:
+        raw_classifications = [
+            c for c in raw_classifications if c != "MANUALLY_IDENTIFIED"
+        ]
+        if not raw_classifications:
+            raw_classifications = [det_class]
+
+    data["source_classifications"] = raw_classifications
+    data["manufacturer_origin"] = data.get("manufacturer_origin") or "unavailable"
+    data["device_type_origin"] = data.get("device_type_origin") or "unavailable"
+    data["os_origin"] = data.get("os_origin") or "unavailable"
+    data["confidence"] = data.get("confidence") or (
+        "high" if status == "online" else ("medium" if status == "unknown" else "low")
+    )
     return data
 
 
@@ -552,6 +758,369 @@ def _deserialize_scan_row(row: sqlite3.Row) -> dict:
     except (json.JSONDecodeError, TypeError):
         data["warnings"] = []
     return data
+
+
+def _upsert_device_observation(
+    connection: sqlite3.Connection,
+    *,
+    network_profile_id: str,
+    interface_name: str,
+    obs: dict,
+    matched: dict | None,
+    scan_timestamp: str,
+) -> str:
+    obs_ip: str = obs["ip_address"]
+    obs_mac: str | None = (
+        obs["mac_address"].upper() if obs.get("mac_address") else None
+    )
+
+    if obs_mac:
+        if matched:
+            device_id = matched["device_id"]
+        else:
+            digest = hashlib.sha256(
+                f"{network_profile_id}|mac|{obs_mac}".encode("utf-8")
+            ).hexdigest()[:12]
+            device_id = f"dev-{digest}"
+    else:
+        if matched:
+            device_id = matched["device_id"]
+        else:
+            digest = hashlib.sha256(
+                f"{network_profile_id}|nomac|{obs_ip}".encode("utf-8")
+            ).hexdigest()[:12]
+            device_id = f"dev-{digest}"
+
+    if matched:
+        first_seen = matched["first_seen_at"]
+        prev_ip = (
+            matched["ip_address"]
+            if matched["ip_address"] != obs_ip
+            else matched.get("previous_ip")
+        )
+        historical_ips = [
+            ip for ip in matched.get("historical_ips", []) if ip and ip != obs_ip
+        ]
+        if matched["ip_address"] != obs_ip:
+            if matched["ip_address"] in historical_ips:
+                historical_ips.remove(matched["ip_address"])
+            historical_ips.insert(0, matched["ip_address"])
+
+        ipv6_address = obs.get("ipv6_address") or matched.get("ipv6_address")
+        manufacturer = obs.get("manufacturer") or matched.get("manufacturer")
+        manufacturer_origin = (
+            obs.get("manufacturer_origin")
+            if obs.get("manufacturer")
+            else (
+                matched.get("manufacturer_origin", "unavailable")
+                if matched.get("manufacturer")
+                else "unavailable"
+            )
+        )
+        device_type = obs.get("device_type") or matched.get("device_type")
+        device_type_origin = (
+            obs.get("device_type_origin")
+            if obs.get("device_type")
+            else (
+                matched.get("device_type_origin", "unavailable")
+                if matched.get("device_type")
+                else "unavailable"
+            )
+        )
+        operating_system = obs.get("operating_system") or matched.get("operating_system")
+        os_origin = (
+            obs.get("os_origin")
+            if obs.get("operating_system")
+            else (
+                matched.get("os_origin", "unavailable")
+                if matched.get("operating_system")
+                else "unavailable"
+            )
+        )
+        router_metadata = (
+            obs.get("router_metadata")
+            if obs.get("router_metadata")
+            else matched.get("router_metadata", {})
+        )
+        is_newly_discovered = 0
+
+        obs_det_host = obs.get("detected_hostname") or obs.get("hostname")
+        detected_hostname = (
+            obs_det_host
+            or matched.get("detected_hostname")
+            or matched.get("hostname")
+        )
+        hostname_source = (
+            obs.get("hostname_source")
+            if obs_det_host
+            else matched.get("hostname_source")
+        )
+        hostname_confidence = (
+            obs.get("hostname_confidence")
+            if obs_det_host
+            else (matched.get("hostname_confidence") or "none")
+        )
+        last_res_at = obs.get("last_hostname_resolution_at") or matched.get(
+            "last_hostname_resolution_at"
+        )
+        # NEVER overwrite custom_device_name during automatic discovery scans
+        custom_device_name = matched.get("custom_device_name")
+
+        avail_name_sources: list[str] = []
+        for ns in list(obs.get("available_name_sources", [])) + [
+            s for s in matched.get("available_name_sources", []) if s != "Manual"
+        ]:
+            if ns and ns != "Manual" and ns not in avail_name_sources:
+                avail_name_sources.append(ns)
+        if hostname_source and hostname_source not in avail_name_sources:
+            avail_name_sources.insert(0, hostname_source)
+
+        name_candidates = (
+            obs.get("name_candidates")
+            if obs.get("name_candidates")
+            else matched.get("name_candidates", [])
+        )
+        resolution_attempts = (
+            obs.get("resolution_attempts")
+            if obs.get("resolution_attempts")
+            else matched.get("resolution_attempts", [])
+        )
+
+        merged_sources: list[str] = []
+        for src in list(obs.get("discovery_sources", [])) + list(
+            matched.get("discovery_sources", [])
+        ):
+            if src and src not in merged_sources:
+                merged_sources.append(src)
+        last_check = obs.get("last_availability_check_at") or matched.get(
+            "last_availability_check_at"
+        )
+        last_ok = obs.get("last_successful_check_at") or matched.get(
+            "last_successful_check_at"
+        )
+    else:
+        first_seen = scan_timestamp
+        prev_ip = None
+        historical_ips = [
+            ip for ip in obs.get("historical_ips", []) if ip and ip != obs_ip
+        ]
+        ipv6_address = obs.get("ipv6_address")
+        manufacturer = obs.get("manufacturer")
+        manufacturer_origin = (
+            obs.get("manufacturer_origin") or "inferred"
+            if manufacturer
+            else "unavailable"
+        )
+        device_type = obs.get("device_type")
+        device_type_origin = (
+            obs.get("device_type_origin") or "inferred"
+            if device_type
+            else "unavailable"
+        )
+        operating_system = obs.get("operating_system")
+        os_origin = (
+            obs.get("os_origin") or "detected"
+            if operating_system
+            else "unavailable"
+        )
+        router_metadata = obs.get("router_metadata") or {}
+        is_newly_discovered = 1
+
+        detected_hostname = obs.get("detected_hostname") or obs.get("hostname")
+        hostname_source = (
+            obs.get("hostname_source")
+            or ("Reverse DNS" if detected_hostname else None)
+        )
+        hostname_confidence = (
+            obs.get("hostname_confidence")
+            or ("high" if detected_hostname else "none")
+        )
+        last_res_at = obs.get("last_hostname_resolution_at")
+        custom_device_name = None
+        avail_name_sources = [
+            s
+            for s in obs.get("available_name_sources", [])
+            if s and s != "Manual"
+        ]
+        if hostname_source and hostname_source not in avail_name_sources:
+            avail_name_sources.insert(0, hostname_source)
+        name_candidates = list(obs.get("name_candidates", []))
+        resolution_attempts = list(obs.get("resolution_attempts", []))
+        merged_sources = list(obs.get("discovery_sources", []))
+        last_check = obs.get("last_availability_check_at")
+        last_ok = obs.get("last_successful_check_at")
+
+    primary_source = obs["discovery_source"]
+    if primary_source not in merged_sources:
+        merged_sources.insert(0, primary_source)
+
+    status = obs["status"]
+    det_class = obs.get("detection_classification")
+    if not det_class:
+        if status == "offline":
+            det_class = "HISTORICAL"
+        elif status == "online":
+            det_class = (
+                "ICMP_VERIFIED"
+                if (
+                    "ICMP" in primary_source
+                    or any("ICMP" in s for s in obs.get("discovery_sources", []))
+                )
+                else "LIVE_OBSERVED"
+            )
+        else:
+            det_class = "CACHE_ONLY"
+
+    if det_class == "HISTORICAL":
+        status = "unknown"
+
+    source_classifications: list[str] = []
+    for cls_item in [det_class] + list(obs.get("source_classifications", [])):
+        if cls_item and cls_item not in source_classifications:
+            source_classifications.append(cls_item)
+    if custom_device_name and "MANUALLY_IDENTIFIED" not in source_classifications:
+        source_classifications.append("MANUALLY_IDENTIFIED")
+
+    confidence = obs.get("confidence") or (
+        "high" if status == "online" else ("medium" if status == "unknown" else "low")
+    )
+
+    connection.execute(
+        """
+        INSERT INTO discovered_devices (
+            device_id,
+            network_profile_id,
+            ip_address,
+            previous_ip,
+            ipv6_address,
+            historical_ips_json,
+            mac_address,
+            is_randomized_mac,
+            manufacturer,
+            manufacturer_origin,
+            device_type,
+            device_type_origin,
+            operating_system,
+            os_origin,
+            hostname,
+            detected_hostname,
+            hostname_source,
+            custom_device_name,
+            hostname_confidence,
+            last_hostname_resolution_at,
+            available_name_sources_json,
+            name_candidates_json,
+            resolution_attempts_json,
+            interface_name,
+            is_gateway,
+            is_local_host,
+            gateway_detection_source,
+            discovery_source,
+            discovery_sources_json,
+            detection_classification,
+            source_classifications_json,
+            confidence,
+            is_newly_discovered,
+            router_metadata_json,
+            status,
+            first_seen_at,
+            last_seen_at,
+            last_availability_check_at,
+            last_successful_check_at
+        ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        )
+        ON CONFLICT(device_id) DO UPDATE SET
+            ip_address = excluded.ip_address,
+            previous_ip = excluded.previous_ip,
+            ipv6_address = COALESCE(excluded.ipv6_address, discovered_devices.ipv6_address),
+            historical_ips_json = excluded.historical_ips_json,
+            mac_address = COALESCE(excluded.mac_address, discovered_devices.mac_address),
+            is_randomized_mac = excluded.is_randomized_mac,
+            manufacturer = COALESCE(excluded.manufacturer, discovered_devices.manufacturer),
+            manufacturer_origin = CASE
+                WHEN excluded.manufacturer IS NOT NULL THEN excluded.manufacturer_origin
+                ELSE discovered_devices.manufacturer_origin
+            END,
+            device_type = COALESCE(excluded.device_type, discovered_devices.device_type),
+            device_type_origin = CASE
+                WHEN excluded.device_type IS NOT NULL THEN excluded.device_type_origin
+                ELSE discovered_devices.device_type_origin
+            END,
+            operating_system = COALESCE(excluded.operating_system, discovered_devices.operating_system),
+            os_origin = CASE
+                WHEN excluded.operating_system IS NOT NULL THEN excluded.os_origin
+                ELSE discovered_devices.os_origin
+            END,
+            hostname = excluded.hostname,
+            detected_hostname = excluded.detected_hostname,
+            hostname_source = excluded.hostname_source,
+            custom_device_name = discovered_devices.custom_device_name,
+            hostname_confidence = excluded.hostname_confidence,
+            last_hostname_resolution_at = excluded.last_hostname_resolution_at,
+            available_name_sources_json = excluded.available_name_sources_json,
+            name_candidates_json = excluded.name_candidates_json,
+            resolution_attempts_json = excluded.resolution_attempts_json,
+            interface_name = excluded.interface_name,
+            is_gateway = excluded.is_gateway,
+            is_local_host = excluded.is_local_host,
+            gateway_detection_source = excluded.gateway_detection_source,
+            discovery_source = excluded.discovery_source,
+            discovery_sources_json = excluded.discovery_sources_json,
+            detection_classification = excluded.detection_classification,
+            source_classifications_json = excluded.source_classifications_json,
+            confidence = excluded.confidence,
+            is_newly_discovered = excluded.is_newly_discovered,
+            router_metadata_json = excluded.router_metadata_json,
+            status = excluded.status,
+            last_seen_at = excluded.last_seen_at,
+            last_availability_check_at = excluded.last_availability_check_at,
+            last_successful_check_at = excluded.last_successful_check_at;
+        """,
+        (
+            device_id,
+            network_profile_id,
+            obs_ip,
+            prev_ip,
+            ipv6_address,
+            json.dumps(historical_ips),
+            obs_mac,
+            1 if obs.get("is_randomized_mac") else 0,
+            manufacturer,
+            manufacturer_origin or "unavailable",
+            device_type,
+            device_type_origin or "unavailable",
+            operating_system,
+            os_origin or "unavailable",
+            detected_hostname,
+            detected_hostname,
+            hostname_source,
+            custom_device_name,
+            hostname_confidence or "none",
+            last_res_at,
+            json.dumps(avail_name_sources),
+            json.dumps(name_candidates),
+            json.dumps(resolution_attempts),
+            interface_name,
+            1 if obs.get("is_gateway") else 0,
+            1 if obs.get("is_local_host") else 0,
+            obs.get("gateway_detection_source"),
+            primary_source,
+            json.dumps(merged_sources),
+            det_class,
+            json.dumps(source_classifications),
+            confidence,
+            is_newly_discovered,
+            json.dumps(router_metadata),
+            status,
+            first_seen,
+            scan_timestamp,
+            last_check,
+            last_ok,
+        ),
+    )
+    return device_id
 
 
 def sync_discovered_devices_batch(
@@ -602,216 +1171,42 @@ def sync_discovered_devices_batch(
             obs_mac: str | None = (
                 obs["mac_address"].upper() if obs.get("mac_address") else None
             )
-
-            if obs_mac:
-                matched = existing_by_mac.get(obs_mac)
-                if matched:
-                    device_id = matched["device_id"]
-                else:
-                    digest = hashlib.sha256(
-                        f"{network_profile_id}|mac|{obs_mac}".encode("utf-8")
-                    ).hexdigest()[:12]
-                    device_id = f"dev-{digest}"
-            else:
-                matched = existing_by_ip_nomac.get(obs_ip)
-                if matched:
-                    device_id = matched["device_id"]
-                else:
-                    digest = hashlib.sha256(
-                        f"{network_profile_id}|nomac|{obs_ip}".encode("utf-8")
-                    ).hexdigest()[:12]
-                    device_id = f"dev-{digest}"
-
+            matched = (
+                existing_by_mac.get(obs_mac)
+                if obs_mac
+                else existing_by_ip_nomac.get(obs_ip)
+            )
+            device_id = _upsert_device_observation(
+                connection,
+                network_profile_id=network_profile_id,
+                interface_name=interface_name,
+                obs=obs,
+                matched=matched,
+                scan_timestamp=scan_timestamp,
+            )
             seen_device_ids.add(device_id)
 
-            if matched:
-                first_seen = matched["first_seen_at"]
-                prev_ip = (
-                    matched["ip_address"]
-                    if matched["ip_address"] != obs_ip
-                    else matched.get("previous_ip")
-                )
-                obs_det_host = obs.get("detected_hostname") or obs.get("hostname")
-                detected_hostname = obs_det_host or matched.get("detected_hostname") or matched.get("hostname")
-                hostname_source = (
-                    obs.get("hostname_source")
-                    if obs_det_host
-                    else matched.get("hostname_source")
-                )
-                hostname_confidence = (
-                    obs.get("hostname_confidence")
-                    if obs_det_host
-                    else (matched.get("hostname_confidence") or "none")
-                )
-                last_res_at = obs.get("last_hostname_resolution_at") or matched.get(
-                    "last_hostname_resolution_at"
-                )
-                # NEVER overwrite custom_device_name during automatic discovery scans
-                custom_device_name = matched.get("custom_device_name")
-
-                avail_name_sources: list[str] = []
-                for ns in list(obs.get("available_name_sources", [])) + [
-                    s for s in matched.get("available_name_sources", []) if s != "Manual"
-                ]:
-                    if ns and ns != "Manual" and ns not in avail_name_sources:
-                        avail_name_sources.append(ns)
-                if hostname_source and hostname_source not in avail_name_sources:
-                    avail_name_sources.insert(0, hostname_source)
-
-                name_candidates = (
-                    obs.get("name_candidates")
-                    if obs.get("name_candidates")
-                    else matched.get("name_candidates", [])
-                )
-                resolution_attempts = (
-                    obs.get("resolution_attempts")
-                    if obs.get("resolution_attempts")
-                    else matched.get("resolution_attempts", [])
-                )
-
-                merged_sources: list[str] = []
-                for src in list(obs.get("discovery_sources", [])) + list(
-                    matched.get("discovery_sources", [])
-                ):
-                    if src and src not in merged_sources:
-                        merged_sources.append(src)
-                last_check = obs.get("last_availability_check_at") or matched.get(
-                    "last_availability_check_at"
-                )
-                last_ok = obs.get("last_successful_check_at") or matched.get(
-                    "last_successful_check_at"
-                )
-            else:
-                first_seen = scan_timestamp
-                prev_ip = None
-                detected_hostname = obs.get("detected_hostname") or obs.get("hostname")
-                hostname_source = (
-                    obs.get("hostname_source")
-                    or ("Reverse DNS" if detected_hostname else None)
-                )
-                hostname_confidence = (
-                    obs.get("hostname_confidence")
-                    or ("high" if detected_hostname else "none")
-                )
-                last_res_at = obs.get("last_hostname_resolution_at")
-                custom_device_name = None
-                avail_name_sources = [
-                    s
-                    for s in obs.get("available_name_sources", [])
-                    if s and s != "Manual"
-                ]
-                if hostname_source and hostname_source not in avail_name_sources:
-                    avail_name_sources.insert(0, hostname_source)
-                name_candidates = list(obs.get("name_candidates", []))
-                resolution_attempts = list(obs.get("resolution_attempts", []))
-                merged_sources = list(obs.get("discovery_sources", []))
-                last_check = obs.get("last_availability_check_at")
-                last_ok = obs.get("last_successful_check_at")
-
-            primary_source = obs["discovery_source"]
-            if primary_source not in merged_sources:
-                merged_sources.insert(0, primary_source)
-
-            connection.execute(
-                """
-                INSERT INTO discovered_devices (
-                    device_id,
-                    network_profile_id,
-                    ip_address,
-                    previous_ip,
-                    mac_address,
-                    is_randomized_mac,
-                    hostname,
-                    detected_hostname,
-                    hostname_source,
-                    custom_device_name,
-                    hostname_confidence,
-                    last_hostname_resolution_at,
-                    available_name_sources_json,
-                    name_candidates_json,
-                    resolution_attempts_json,
-                    interface_name,
-                    is_gateway,
-                    is_local_host,
-                    gateway_detection_source,
-                    discovery_source,
-                    discovery_sources_json,
-                    status,
-                    first_seen_at,
-                    last_seen_at,
-                    last_availability_check_at,
-                    last_successful_check_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(device_id) DO UPDATE SET
-                    ip_address = excluded.ip_address,
-                    previous_ip = excluded.previous_ip,
-                    mac_address = COALESCE(excluded.mac_address, discovered_devices.mac_address),
-                    is_randomized_mac = excluded.is_randomized_mac,
-                    hostname = excluded.hostname,
-                    detected_hostname = excluded.detected_hostname,
-                    hostname_source = excluded.hostname_source,
-                    custom_device_name = discovered_devices.custom_device_name,
-                    hostname_confidence = excluded.hostname_confidence,
-                    last_hostname_resolution_at = excluded.last_hostname_resolution_at,
-                    available_name_sources_json = excluded.available_name_sources_json,
-                    name_candidates_json = excluded.name_candidates_json,
-                    resolution_attempts_json = excluded.resolution_attempts_json,
-                    interface_name = excluded.interface_name,
-                    is_gateway = excluded.is_gateway,
-                    is_local_host = excluded.is_local_host,
-                    gateway_detection_source = excluded.gateway_detection_source,
-                    discovery_source = excluded.discovery_source,
-                    discovery_sources_json = excluded.discovery_sources_json,
-                    status = excluded.status,
-                    last_seen_at = excluded.last_seen_at,
-                    last_availability_check_at = excluded.last_availability_check_at,
-                    last_successful_check_at = excluded.last_successful_check_at;
-                """,
-                (
-                    device_id,
-                    network_profile_id,
-                    obs_ip,
-                    prev_ip,
-                    obs_mac,
-                    1 if obs.get("is_randomized_mac") else 0,
-                    detected_hostname,
-                    detected_hostname,
-                    hostname_source,
-                    custom_device_name,
-                    hostname_confidence or "none",
-                    last_res_at,
-                    json.dumps(avail_name_sources),
-                    json.dumps(name_candidates),
-                    json.dumps(resolution_attempts),
-                    interface_name,
-                    1 if obs.get("is_gateway") else 0,
-                    1 if obs.get("is_local_host") else 0,
-                    obs.get("gateway_detection_source"),
-                    primary_source,
-                    json.dumps(merged_sources),
-                    obs["status"],
-                    first_seen,
-                    scan_timestamp,
-                    last_check,
-                    last_ok,
-                ),
-            )
-
-        # Mark previously seen devices on this profile that were absent in this scan as offline
+        # Absence is not proof of offline status. Preserve the record as historical/unknown.
         for dev_id, prev_row in existing_all.items():
             if dev_id not in seen_device_ids:
                 still_gw = 1 if (gateway_ip and prev_row["ip_address"] == gateway_ip) else 0
+                hist_classes = ["HISTORICAL"]
+                if prev_row.get("custom_device_name"):
+                    hist_classes.append("MANUALLY_IDENTIFIED")
                 connection.execute(
                     """
                     UPDATE discovered_devices
                     SET
-                        status = 'offline',
+                        status = 'unknown',
+                        detection_classification = 'HISTORICAL',
+                        source_classifications_json = ?,
+                        confidence = 'low',
+                        is_newly_discovered = 0,
                         is_gateway = ?,
-                        is_local_host = 0,
-                        last_availability_check_at = ?
+                        is_local_host = 0
                     WHERE device_id = ?;
                     """,
-                    (still_gw, scan_timestamp, dev_id),
+                    (json.dumps(hist_classes), still_gw, dev_id),
                 )
 
         connection.commit()
@@ -820,6 +1215,138 @@ def sync_discovered_devices_batch(
             (network_profile_id,),
         ).fetchall()
         return [_deserialize_device_row(r) for r in final_rows]
+
+
+def upsert_single_discovered_device(
+    db_path: Path,
+    *,
+    network_profile_id: str,
+    interface_name: str,
+    observation: dict,
+    observed_at: str,
+) -> dict | None:
+    """Upsert a single observed device (e.g. from Targeted IP Investigation) without affecting other devices."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with sqlite3.connect(db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            _ensure_discovery_tables(connection)
+
+            existing_rows = connection.execute(
+                "SELECT * FROM discovered_devices WHERE network_profile_id = ?;",
+                (network_profile_id,),
+            ).fetchall()
+
+            existing_by_mac: dict[str, dict] = {}
+            existing_by_ip_nomac: dict[str, dict] = {}
+            for r in existing_rows:
+                d = _deserialize_device_row(r)
+                if d["mac_address"]:
+                    existing_by_mac[d["mac_address"].upper()] = d
+                else:
+                    existing_by_ip_nomac[d["ip_address"]] = d
+
+            obs_mac = (
+                observation["mac_address"].upper()
+                if observation.get("mac_address")
+                else None
+            )
+            matched = (
+                existing_by_mac.get(obs_mac)
+                if obs_mac
+                else existing_by_ip_nomac.get(observation["ip_address"])
+            )
+            device_id = _upsert_device_observation(
+                connection,
+                network_profile_id=network_profile_id,
+                interface_name=interface_name,
+                obs=observation,
+                matched=matched,
+                scan_timestamp=observed_at,
+            )
+            connection.commit()
+            row = connection.execute(
+                "SELECT * FROM discovered_devices WHERE device_id = ?;",
+                (device_id,),
+            ).fetchone()
+            return _deserialize_device_row(row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def get_router_integration_settings(db_path: Path) -> dict | None:
+    """Read persisted non-secret router integration configuration."""
+    if not db_path.exists():
+        return None
+    try:
+        with sqlite3.connect(db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            _ensure_discovery_tables(connection)
+            row = connection.execute(
+                "SELECT * FROM router_integration_settings WHERE config_id = 'default';"
+            ).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            data["enabled"] = bool(data.get("enabled"))
+            data["verify_tls"] = bool(data.get("verify_tls", 1))
+            return data
+    except sqlite3.Error:
+        return None
+
+
+def save_router_integration_settings(
+    db_path: Path,
+    *,
+    enabled: bool,
+    adapter_type: str,
+    display_name: str | None,
+    api_url: str | None,
+    leases_file_path: str | None,
+    verify_tls: bool,
+    updated_at: str,
+) -> dict | None:
+    """Persist non-secret router integration settings. Credentials/tokens are NEVER written here."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with sqlite3.connect(db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            _ensure_discovery_tables(connection)
+            connection.execute(
+                """
+                INSERT INTO router_integration_settings (
+                    config_id,
+                    enabled,
+                    adapter_type,
+                    display_name,
+                    api_url,
+                    leases_file_path,
+                    verify_tls,
+                    updated_at
+                ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(config_id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    adapter_type = excluded.adapter_type,
+                    display_name = excluded.display_name,
+                    api_url = excluded.api_url,
+                    leases_file_path = excluded.leases_file_path,
+                    verify_tls = excluded.verify_tls,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    1 if enabled else 0,
+                    adapter_type,
+                    display_name,
+                    api_url,
+                    leases_file_path,
+                    1 if verify_tls else 0,
+                    updated_at,
+                ),
+            )
+            connection.commit()
+        return get_router_integration_settings(db_path)
+    except sqlite3.Error:
+        return None
 
 
 def list_discovered_devices(

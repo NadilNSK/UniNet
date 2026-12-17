@@ -54,8 +54,16 @@ CREATE TABLE IF NOT EXISTS discovered_devices (
     network_profile_id TEXT NOT NULL,
     ip_address TEXT NOT NULL,
     previous_ip TEXT,
+    ipv6_address TEXT,
+    historical_ips_json TEXT NOT NULL DEFAULT '[]',
     mac_address TEXT,
     is_randomized_mac INTEGER NOT NULL DEFAULT 0,
+    manufacturer TEXT,
+    manufacturer_origin TEXT NOT NULL DEFAULT 'unavailable',
+    device_type TEXT,
+    device_type_origin TEXT NOT NULL DEFAULT 'unavailable',
+    operating_system TEXT,
+    os_origin TEXT NOT NULL DEFAULT 'unavailable',
     hostname TEXT,
     detected_hostname TEXT,
     hostname_source TEXT,
@@ -71,6 +79,11 @@ CREATE TABLE IF NOT EXISTS discovered_devices (
     gateway_detection_source TEXT,
     discovery_source TEXT NOT NULL,
     discovery_sources_json TEXT NOT NULL DEFAULT '[]',
+    detection_classification TEXT NOT NULL DEFAULT 'HISTORICAL',
+    source_classifications_json TEXT NOT NULL DEFAULT '[]',
+    confidence TEXT NOT NULL DEFAULT 'medium',
+    is_newly_discovered INTEGER NOT NULL DEFAULT 0,
+    router_metadata_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL,
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
@@ -101,5 +114,16 @@ CREATE TABLE IF NOT EXISTS discovery_scans (
     offline_count INTEGER NOT NULL DEFAULT 0,
     unknown_count INTEGER NOT NULL DEFAULT 0,
     warnings_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS router_integration_settings (
+    config_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    adapter_type TEXT NOT NULL DEFAULT 'rest_json',
+    display_name TEXT,
+    api_url TEXT,
+    leases_file_path TEXT,
+    verify_tls INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 

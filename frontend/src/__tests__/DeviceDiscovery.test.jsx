@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import DeviceDiscovery from '../components/DeviceDiscovery';
 
 const MOCK_HEALTH = {
   status: 'healthy',
@@ -256,6 +257,7 @@ describe('Phase 03 Device Discovery UI', () => {
     // Start Discovery button is disabled before explicit confirmation
     const startBtn = screen.getByTestId('start-discovery-btn');
     expect(startBtn).toBeDisabled();
+    expect(startBtn).toHaveTextContent('ENHANCED SCAN');
 
     fireEvent.click(screen.getByTestId('confirm-scan-checkbox'));
     expect(startBtn).not.toBeDisabled();
@@ -292,5 +294,64 @@ describe('Phase 03 Device Discovery UI', () => {
         'dev-peer0002'
       );
     });
+  });
+
+  it('shows Phase 03.1 diagnostics, router status, source filters, and targeted IP results', async () => {
+    let postedRouterConfig = null;
+    const currentDevices = [
+      { ...MOCK_DEVICES[0], source_classifications: ['ROUTER_REPORTED'], detection_classification: 'ROUTER_REPORTED', relationships: [{ label: 'Same observed subnet' }], device_type: 'Router / Gateway', device_type_origin: 'detected' },
+      { ...MOCK_DEVICES[1], is_historical: true, status: 'offline', source_classifications: ['HISTORICAL'], detection_classification: 'HISTORICAL' },
+    ];
+    const fetchMock = vi.fn((url, options = {}) => {
+      const target = String(url);
+      const json = (data) => Promise.resolve({ ok: true, status: 200, json: async () => data });
+      if (target.endsWith('/api/v1/discovery/status')) return json({
+        scope: MOCK_SCOPE, counts: { total: 2, online: 1, offline: 1, unknown: 0 },
+        router_integration: { configured: false, enabled: false, status: 'not_configured', message: 'Router integration is not configured.' },
+      });
+      if (target.includes('/api/v1/discovery/devices')) return json({ devices: currentDevices, counts: { total: 2, online: 1, offline: 1, unknown: 0 } });
+      if (target.includes('/api/v1/discovery/history')) return json({ scans: [] });
+      if (target.endsWith('/api/v1/discovery/diagnostics')) return json({
+        timestamp: '2026-12-17T10:31:00Z',
+        network: { ssid: 'Corp_SOC_LAN', interface_name: 'Wi-Fi', network_cidr: '192.168.30.0/24', local_ipv4: '192.168.30.15', dns_servers: ['192.168.30.1'], local_ipv6_addresses: [] },
+        capabilities: [{ key: 'arp', label: 'Windows ARP cache', available: true, result: 'Available', evidence: '2 entries', origin: 'detected', confidence: 'high' }],
+        limitations: [{ key: 'client_isolation', label: 'Possible client isolation', indicated: null, result: 'Not determined from current evidence.' }],
+      });
+      if (target.endsWith('/api/v1/discovery/router/status')) return json({ status: 'not_configured', message: 'Router integration is not configured.' });
+      if (target.endsWith('/api/v1/discovery/router/config')) {
+        postedRouterConfig = JSON.parse(options.body);
+        return json({ status: { status: 'connected', message: 'Router integration reported 1 client.' } });
+      }
+      if (target.endsWith('/api/v1/discovery/investigate')) return json({
+        target_ip: '192.168.30.55', in_scope: true, scope_reason: 'Active subnet', subnet_cidr: '192.168.30.0/24',
+        status: 'unknown', status_explanation: 'No live check succeeded; status remains unknown.',
+        mac_address: null, hostname: null, detection_sources: ['arp_cache'], source_classifications: ['CACHE_ONLY'],
+        last_observation_at: '2026-12-17T10:31:00Z', failed_checks: ['ICMP'], visibility_limitations: ['No ICMP reply is not proof that the device is offline.'], suggested_next_steps: ['Check the target later.'], checks: [],
+      });
+      return Promise.reject(new Error(`Unhandled URL: ${target}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<DeviceDiscovery />);
+
+    await waitFor(() => expect(screen.getByTestId('router-integration-message')).toHaveTextContent('Router integration is not configured.'));
+    expect(screen.getByTestId('network-visibility-diagnostics')).toHaveTextContent('Windows ARP cache');
+    expect(screen.getByTestId('device-row-192.168.30.1')).toHaveTextContent('ROUTER REPORTED');
+
+    fireEvent.change(screen.getByLabelText('Router adapter'), { target: { value: 'dnsmasq_leases' } });
+    fireEvent.change(screen.getByLabelText('Router lease file path'), { target: { value: 'C:\\authorized\\dnsmasq.leases' } });
+    fireEvent.click(screen.getByLabelText(/I am authorized to access this router/));
+    fireEvent.click(screen.getByRole('button', { name: /save & check integration/i }));
+    await waitFor(() => expect(postedRouterConfig?.confirm_authorized_access).toBe(true));
+    expect(postedRouterConfig.adapter_type).toBe('dnsmasq_leases');
+
+    fireEvent.change(screen.getByLabelText('Device source filter'), { target: { value: 'historical' } });
+    expect(screen.queryByTestId('device-row-192.168.30.1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('device-row-192.168.30.42')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('IP address to investigate'), { target: { value: '192.168.30.55' } });
+    fireEvent.click(screen.getByLabelText(/I am authorized to check this IP/));
+    fireEvent.click(screen.getByTestId('investigate-ip-button'));
+    await waitFor(() => expect(screen.getByTestId('investigation-result')).toHaveTextContent('No live check succeeded'));
+    expect(screen.getByTestId('investigation-result')).toHaveTextContent('No ICMP reply is not proof');
   });
 });

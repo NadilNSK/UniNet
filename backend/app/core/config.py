@@ -40,6 +40,31 @@ class Settings(BaseSettings):
         alias="UNINET_DHCP_API_TOKEN",
         description="Optional API bearer token for an explicitly configured DHCP API integration",
     )
+    router_adapter_type: str | None = Field(
+        default=None,
+        alias="UNINET_ROUTER_ADAPTER_TYPE",
+        description="Optional authorized router adapter type (rest_json, dhcp_json_file, dnsmasq_leases, mikrotik_rest)",
+    )
+    router_api_url: str | None = Field(
+        default=None,
+        alias="UNINET_ROUTER_API_URL",
+        description="Optional documented router/AP client-list REST JSON API endpoint",
+    )
+    router_api_token: SecretStr | None = Field(
+        default=None,
+        alias="UNINET_ROUTER_API_TOKEN",
+        description="Optional bearer token or Basic credential for an authorized router REST API",
+    )
+    router_leases_file: str | None = Field(
+        default=None,
+        alias="UNINET_ROUTER_LEASES_FILE",
+        description="Optional path to an authorized DHCP JSON or dnsmasq leases export file",
+    )
+    router_verify_tls: bool = Field(
+        default=True,
+        alias="UNINET_ROUTER_VERIFY_TLS",
+        description="Whether to verify TLS certificates when connecting to an authorized HTTPS router API",
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",
